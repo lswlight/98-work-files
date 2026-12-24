@@ -3,7 +3,7 @@
 // - 인터넷이 되면 항상 새 파일을 먼저 받아서 새 버전이 바로 반영된다.
 // - 인터넷이 없거나 3초 넘게 느리면 보관해 둔 파일을 쓴다.
 
-const CACHE = 'web-office-v5';
+const CACHE = 'web-office-v6';
 const SHELL = [
   './',
   './index.html',
@@ -19,8 +19,10 @@ const SHELL = [
   './js/editor.js',
   './js/images.js',
   './js/marks.js',
+  './js/notion-import.js',
   './js/store.js',
   './js/sync.js',
+  './js/zip.js',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-maskable-512.png',

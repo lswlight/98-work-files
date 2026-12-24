@@ -17,6 +17,7 @@
 - 두 기기에서 같은 페이지를 고쳤으면 지우지 않고 "충돌 사본" 페이지로 둘 다 남김
 - 지운 페이지는 드라이브 휴지통으로(30일 안에 되살리기 가능)
 - 페이지마다 Word(.docx)와 PDF 읽기용 사본을 자동으로 만들고 고침(웹오피스 > 읽기용 문서 폴더, 사본에서 고친 건 앱으로 안 돌아옴)
+- 노션 가져오기: 노션에서 "Markdown & CSV"(하위 페이지 포함)로 내보낸 zip을 왼쪽 "노션에서 가져오기"로 고르면 페이지, 하위 페이지, 표, 체크박스, 사진까지 들어옴 (데이터베이스는 표로). zip은 브라우저 안에서만 풀어요
 - 휴대폰 홈 화면에 앱으로 설치(PWA), 인터넷이 없어도 앱 열기와 편집(설계 5단계)
 
 ## 아직 없는 것
@@ -32,6 +33,7 @@
 - `js/auth.js` : 구글 로그인 (Google Identity Services)
 - `js/drive.js` : 드라이브 API 호출 (권한은 drive.file, 이 앱이 만든 파일만)
 - `js/sync.js` : 기기와 드라이브 맞추기
+- `js/zip.js`, `js/notion-import.js` : zip 풀기, 노션 Markdown, CSV를 페이지로 바꾸기
 - `js/images.js` : 사진 줄이기, 사본용으로 바꾸기
 - `js/doc-html.js` : 페이지를 Word, PDF 변환용 HTML로 바꾸기
 - `manifest.webmanifest`, `icons/` : 앱 이름과 아이콘

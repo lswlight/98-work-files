@@ -25,7 +25,7 @@ export function newId() {
   return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
-export const TABLE_MAX_ROWS = 100;
+export const TABLE_MAX_ROWS = 500;
 export const TABLE_MAX_COLS = 20;
 
 export function emptyRows(rows = 3, cols = 3) {

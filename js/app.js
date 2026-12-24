@@ -7,6 +7,8 @@ import { GoogleAuth } from './auth.js';
 import { SyncEngine, isDirty, DOC_QUIET_MS } from './sync.js';
 import { Editor } from './editor.js';
 import { prepareImage } from './images.js';
+import { listZipDeep } from './zip.js';
+import { importNotion } from './notion-import.js';
 
 const $ = (sel) => document.querySelector(sel);
 const store = new IdbStore();
@@ -467,6 +469,74 @@ function updateStatus() {
   btn.textContent = auth.hasValidToken() ? '로그아웃' : auth.wasSignedIn ? '다시 연결' : '구글 로그인';
 }
 
+// ---------- 노션 가져오기 ----------
+const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+let importing = false;
+
+function chooseZip() {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.zip,application/zip';
+    input.addEventListener('change', () => resolve((input.files && input.files[0]) || null));
+    input.addEventListener('cancel', () => resolve(null));
+    input.click();
+  });
+}
+
+async function importFromNotion() {
+  if (importing) return;
+  if (typeof DecompressionStream === 'undefined') {
+    alert('이 브라우저는 zip 파일 풀기를 지원하지 않아요. 크롬을 최신 버전으로 바꾼 뒤 해 주세요.');
+    return;
+  }
+  const file = await chooseZip();
+  if (!file) return;
+  importing = true;
+  const status = $('#status');
+  const show = (msg) => {
+    status.textContent = msg;
+    status.className = 'status';
+  };
+  try {
+    show('노션 파일 여는 중…');
+    const entries = await listZipDeep(await file.arrayBuffer());
+    const { pages, root, stats } = await importNotion(entries, {
+      saveImage: async (name, bytes) => {
+        const type = IMAGE_TYPES[(name.split('.').pop() || '').toLowerCase()];
+        if (!type) return null;
+        const img = await prepareImage(new Blob([bytes], { type }));
+        const id = newId();
+        await store.putImage({ id, blob: img.blob, mime: img.mime, w: img.w, h: img.h });
+        return { id, w: img.w, h: img.h };
+      },
+      onProgress: ({ done, total, stage }) => show(stage === 'images' ? `사진 넣는 중… ${done}/${total}` : `페이지 만드는 중… ${done}/${total}`),
+    });
+    if (stats.pages === 0) {
+      alert('이 zip 파일에서 노션 페이지를 찾지 못했어요. 노션에서 "Markdown & CSV"로 내보낸 파일인지 확인해 주세요.');
+      return;
+    }
+    const tops = livePages().filter((p) => !p.parentId);
+    root.order = tops.length ? Math.max(...tops.map((p) => p.order)) + 1 : 1;
+    for (const p of pages) {
+      state.pages.set(p.id, p);
+      await savePageNow(p);
+    }
+    openPage(root.id);
+    let msg = `노션 페이지 ${stats.pages}개를 가져왔어요`;
+    if (stats.images) msg += `, 사진 ${stats.images}장`;
+    msg += '.';
+    if (stats.missingImages) msg += ` 사진 ${stats.missingImages}장은 가져오지 못했어요.`;
+    toast(msg);
+    scheduleSync(500);
+  } catch (e) {
+    alert('노션 파일을 가져오지 못했어요: ' + (e && e.message ? e.message : e));
+  } finally {
+    importing = false;
+    updateStatus();
+  }
+}
+
 // ---------- 그 밖의 화면 ----------
 let toastTimer = null;
 function toast(msg) {
@@ -483,6 +553,7 @@ function showError(msg) {
 
 function bindUi() {
   $('#new-page').addEventListener('click', () => newPage(null));
+  $('#import-notion').addEventListener('click', importFromNotion);
   $('#login').addEventListener('click', onLoginClick);
   $('#status').addEventListener('click', () => {
     if (state.error) toast(state.error);
