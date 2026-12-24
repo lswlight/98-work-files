@@ -5,6 +5,8 @@ const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 export const DOC_MIME = 'application/vnd.google-apps.document';
+export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+export const PDF_MIME = 'application/pdf';
 const FILE_FIELDS = 'id,name,modifiedTime,appProperties,trashed';
 
 export class DriveError extends Error {
@@ -39,6 +41,7 @@ export class DriveClient {
       throw new DriveError(res.status, msg);
     }
     if (res.status === 204) return null;
+    if (opts.raw === 'buffer') return res.arrayBuffer();
     return opts.raw ? res.text() : res.json();
   }
 
@@ -135,6 +138,41 @@ export class DriveClient {
       `--${boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n${html}\r\n` +
       `--${boundary}--`;
     return this.call(url, { method, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
+  }
+
+  // 구글 문서를 Word(.docx)나 PDF로 받아 온다
+  exportFile(fileId, mimeType) {
+    return this.call(`${API}/files/${encodeURIComponent(fileId)}/export?mimeType=${encodeURIComponent(mimeType)}`, { raw: 'buffer' });
+  }
+
+  // 빈 파일을 이름, 폴더, 표시(appProperties)와 함께 만든다. 내용은 uploadBytes로 넣는다.
+  createFileMeta({ folderId, name, mimeType, appProperties }) {
+    return this.call(`${API}/files?fields=${encodeURIComponent(FILE_FIELDS)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({ name, mimeType, parents: [folderId], appProperties }),
+    });
+  }
+
+  uploadBytes(fileId, bytes, mimeType) {
+    return this.call(`${UPLOAD}/files/${encodeURIComponent(fileId)}?uploadType=media&fields=${encodeURIComponent(FILE_FIELDS)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': mimeType },
+      body: bytes,
+    });
+  }
+
+  updateMeta(fileId, meta) {
+    return this.call(`${API}/files/${encodeURIComponent(fileId)}?fields=${encodeURIComponent(FILE_FIELDS)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify(meta),
+    });
+  }
+
+  // 앱이 잠깐 만든 변환용 파일만 완전히 지울 때 쓴다 (사람이 볼 파일은 trashFile)
+  deleteFile(fileId) {
+    return this.call(`${API}/files/${encodeURIComponent(fileId)}`, { method: 'DELETE' });
   }
 
   // 완전 삭제가 아니라 드라이브 휴지통으로 보낸다 (30일 동안 되살릴 수 있음)

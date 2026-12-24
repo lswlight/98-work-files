@@ -6,6 +6,7 @@
 
 import { sanitizePage, pageForUpload, newId } from './blocks.js';
 import { pageToHtml, docName } from './doc-html.js';
+import { DOCX_MIME, PDF_MIME } from './drive.js';
 
 export const FOLDER_NAME = '웹오피스';
 const FILE_PREFIX = 'page-';
@@ -191,7 +192,7 @@ export class SyncEngine {
       report.uploaded++;
     }
 
-    // 4) 구글 문서 읽기용 사본 맞추기 (실패해도 글 저장에는 영향 없음)
+    // 4) Word, PDF 읽기용 사본 맞추기 (실패해도 글 저장에는 영향 없음)
     try {
       Object.assign(report, await this._syncDocs(folderId));
     } catch (e) {
@@ -214,57 +215,103 @@ export class SyncEngine {
     return f.id;
   }
 
-  // 페이지마다 구글 문서 1개. 문서의 appProperties에 페이지 id와 버전(updatedAt)을 적어 두고,
-  // 버전이 다르면 내용을 새로 고친다. 어느 기기에서 해도 같은 문서를 고친다.
+  // 페이지마다 Word(.docx)와 PDF 사본 1개씩 ("읽기용 문서" 폴더).
+  // 만드는 법: 페이지를 HTML로 바꿔 드라이브에 임시 구글 문서로 올리고, 그것을 Word와 PDF로 받아서
+  // 사본 파일에 넣은 뒤 임시 문서는 지운다. 사본의 appProperties에 페이지 id와 버전(updatedAt)을 적어 두고
+  // 버전이 다를 때만 다시 만든다. 어느 기기에서 해도 같은 파일을 고친다.
   async _syncDocs(folderId) {
     const out = { docsWritten: 0, docsTrashed: 0, docsWaiting: 0 };
     const docsFolder = await this.docsFolderId(folderId);
-    const docs = (await this.drive.listFolder(docsFolder)).filter(
-      (f) => f.appProperties && f.appProperties.kind === 'doc' && f.appProperties.pageId
-    );
-    const byPage = new Map();
-    for (const d of docs) {
-      const pid = d.appProperties.pageId;
-      if (!byPage.has(pid)) byPage.set(pid, d);
+    const files = (await this.drive.listFolder(docsFolder)).filter((f) => f.appProperties && f.appProperties.kind);
+    const have = { docx: new Map(), pdf: new Map() };
+    for (const f of files) {
+      const { kind, pageId } = f.appProperties;
+      if (kind === 'tmp') {
+        await this.drive.deleteFile(f.id).catch(() => {}); // 전에 끝나지 못한 임시 문서
+        continue;
+      }
+      if (kind === 'doc') {
+        await this.trashQuiet(f.id); // 예전 구글 문서 사본은 Word, PDF로 바꾸면서 치운다
+        out.docsTrashed++;
+        continue;
+      }
+      if (!have[kind] || !pageId) continue;
+      if (!have[kind].has(pageId)) have[kind].set(pageId, f);
       else {
-        await this.drive.trashFile(d.id); // 같은 페이지 사본이 둘이면 하나만 남긴다
+        await this.trashQuiet(f.id); // 같은 페이지 사본이 둘이면 하나만 남긴다
         out.docsTrashed++;
       }
     }
     const pages = (await this.store.getAllPages()).filter((p) => !p.deleted);
     const livePageIds = new Set(pages.map((p) => p.id));
     for (const p of pages) {
-      if (p.localOnly || isDirty(p)) continue; // 드라이브에 올라간 내용만 문서로
+      if (p.localOnly || isDirty(p)) continue; // 드라이브에 올라간 내용만 사본으로
       const v = String(p.updatedAt);
-      const doc = byPage.get(p.id);
-      if (doc && doc.appProperties.v === v) continue;
+      const docx = have.docx.get(p.id);
+      const pdf = have.pdf.get(p.id);
+      const fresh = (f) => f && f.appProperties.v === v;
+      if (fresh(docx) && fresh(pdf)) continue;
       if (this.now() - p.updatedAt < DOC_QUIET_MS) {
         out.docsWaiting++;
         continue;
       }
-      const payload = { name: docName(p), html: pageToHtml(p), appProperties: { kind: 'doc', pageId: p.id, v } };
-      let done = false;
-      if (doc) {
-        try {
-          await this.drive.updateDoc(doc.id, payload);
-          done = true;
-        } catch (e) {
-          if (!e || e.status !== 404) throw e;
+      const tmp = await this.drive.createDoc({
+        folderId: docsFolder,
+        name: '변환 중 (곧 지워져요)',
+        html: pageToHtml(p),
+        appProperties: { kind: 'tmp', pageId: p.id },
+      });
+      try {
+        const name = docName(p);
+        if (!fresh(docx)) {
+          const bytes = await this.drive.exportFile(tmp.id, DOCX_MIME);
+          await this.putCopy(docsFolder, docx, { kind: 'docx', pageId: p.id, v }, name + '.docx', DOCX_MIME, bytes);
+          out.docsWritten++;
         }
+        if (!fresh(pdf)) {
+          const bytes = await this.drive.exportFile(tmp.id, PDF_MIME);
+          await this.putCopy(docsFolder, pdf, { kind: 'pdf', pageId: p.id, v }, name + '.pdf', PDF_MIME, bytes);
+          out.docsWritten++;
+        }
+      } finally {
+        await this.drive.deleteFile(tmp.id).catch(() => {});
       }
-      if (!done) await this.drive.createDoc(Object.assign({ folderId: docsFolder }, payload));
-      out.docsWritten++;
     }
-    for (const [pid, doc] of byPage) {
-      if (!livePageIds.has(pid)) {
-        try {
-          await this.drive.trashFile(doc.id); // 지운 페이지의 사본은 휴지통으로
+    for (const kind of ['docx', 'pdf']) {
+      for (const [pid, f] of have[kind]) {
+        if (!livePageIds.has(pid)) {
+          await this.trashQuiet(f.id); // 지운 페이지의 사본은 휴지통으로
           out.docsTrashed++;
-        } catch (e) {
-          if (!e || e.status !== 404) throw e;
         }
       }
     }
     return out;
+  }
+
+  // 사본 파일 하나를 만들거나 고친다. 내용을 먼저 넣고, 버전 표시는 맨 나중에 바꾼다(중간에 끊기면 다음에 다시).
+  async putCopy(folderId, existing, appProperties, name, mimeType, bytes) {
+    let id = existing && existing.id;
+    if (id) {
+      try {
+        await this.drive.uploadBytes(id, bytes, mimeType);
+      } catch (e) {
+        if (!e || e.status !== 404) throw e;
+        id = null;
+      }
+    }
+    if (!id) {
+      const f = await this.drive.createFileMeta({ folderId, name, mimeType, appProperties: { kind: appProperties.kind, pageId: appProperties.pageId } });
+      id = f.id;
+      await this.drive.uploadBytes(id, bytes, mimeType);
+    }
+    await this.drive.updateMeta(id, { name, appProperties });
+  }
+
+  async trashQuiet(fileId) {
+    try {
+      await this.drive.trashFile(fileId);
+    } catch (e) {
+      if (!e || e.status !== 404) throw e;
+    }
   }
 }

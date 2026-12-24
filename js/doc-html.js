@@ -30,7 +30,7 @@ export function pageToHtml(page) {
   const title = page.title || '제목 없음';
   const out = [];
   out.push(`<h1>${esc(title)}</h1>`);
-  out.push('<p style="color:#888888;font-size:9pt">웹오피스 앱이 자동으로 만든 읽기용 사본이에요. 여기서 고친 내용은 앱으로 돌아가지 않으니, 고치는 건 앱에서 해 주세요.</p>');
+  out.push('<p style="color:#888888;font-size:9pt">웹오피스 앱이 자동으로 만든 읽기용 사본이에요. 이 파일에서 고친 내용은 앱으로 돌아가지 않으니, 고치는 건 앱에서 해 주세요.</p>');
   let list = null; // 'ul' | 'ol'
   const close = () => {
     if (list) out.push(`</${list}>`);
@@ -67,6 +67,6 @@ export function pageToHtml(page) {
 
 // 드라이브 파일 이름에 쓰기 좋게 (줄바꿈 빼고, 너무 길면 자르기)
 export function docName(page) {
-  const t = (page.title || '제목 없음').replace(/\s+/g, ' ').trim() || '제목 없음';
+  const t = (page.title || '제목 없음').replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim() || '제목 없음';
   return t.length > 120 ? t.slice(0, 120) + '…' : t;
 }

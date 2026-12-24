@@ -48,7 +48,7 @@ export function makeFakeDrive({ token = 'tok' } = {}) {
     }
     if (u.pathname === '/drive/v3/files' && method === 'POST') {
       const meta = JSON.parse(opts.body);
-      const f = { id: 'f' + ++seq, name: meta.name, mimeType: meta.mimeType, parents: meta.parents || [], trashed: false, modifiedTime: tick() };
+      const f = { id: 'f' + ++seq, name: meta.name, mimeType: meta.mimeType, parents: meta.parents || [], appProperties: meta.appProperties, trashed: false, modifiedTime: tick() };
       files.set(f.id, f);
       return json(200, pub(f));
     }
@@ -67,11 +67,25 @@ export function makeFakeDrive({ token = 'tok' } = {}) {
         Object.assign(f, meta, { content, contentType });
       } else {
         f.content = opts.body;
+        f.contentType = opts.headers['Content-Type'];
       }
       f.modifiedTime = tick();
       return json(200, pub(f));
     }
+    m = u.pathname.match(/^\/drive\/v3\/files\/([^/]+)\/export$/);
+    if (m && method === 'GET') {
+      const f = files.get(decodeURIComponent(m[1]));
+      if (!f) return json(404, { error: { message: 'File not found' } });
+      const bytes = new TextEncoder().encode(`EXPORT(${u.searchParams.get('mimeType')}):${f.content}`);
+      return { ok: true, status: 200, arrayBuffer: async () => bytes.buffer };
+    }
     m = u.pathname.match(/^\/drive\/v3\/files\/(.+)$/);
+    if (m && method === 'DELETE') {
+      const id = decodeURIComponent(m[1]);
+      if (!files.has(id)) return json(404, { error: { message: 'File not found' } });
+      files.delete(id);
+      return { ok: true, status: 204, json: async () => null };
+    }
     if (m) {
       const f = files.get(decodeURIComponent(m[1]));
       if (!f) return json(404, { error: { message: 'File not found' } });
