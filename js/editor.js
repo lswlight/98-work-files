@@ -2,6 +2,7 @@
 import {
   BLOCK_TYPES, createBlock, detectShortcut, slashQuery, filterBlockTypes,
   typeAfterEnter, numberFor, LIST_TYPES, emptyRows, addRow, addCol, removeRow, removeCol, pasteGrid, isTableEmpty,
+  cellText, cellRuns, makeCell,
 } from './blocks.js';
 import {
   getRuns, setRuns, splitRuns, applyMark, clearMarks, allHave, marksAt, safeHref, SIZES, COLORS,
@@ -227,21 +228,7 @@ export class Editor {
     if (e.isComposing) return;
     this.shiftEnter = e.key === 'Enter' && e.shiftKey;
 
-    // 단축키: Ctrl(또는 ⌘)+B 굵게, I 기울임, U 밑줄, K 링크
-    if ((e.ctrlKey || e.metaKey) && isRich(b) && !e.altKey) {
-      const k = e.key.toLowerCase();
-      const map = { b: 'b', i: 'i', u: 'u' };
-      if (map[k] || k === 'k') {
-        const off = selectionOffsets(t);
-        if (off && off.end > off.start) {
-          e.preventDefault();
-          this.saved = { id: b.id, start: off.start, end: off.end };
-          if (k === 'k') this.askLink();
-          else this.toggleMark(map[k]);
-        }
-        return;
-      }
-    }
+    if ((e.ctrlKey || e.metaKey) && isRich(b) && !e.altKey && this.shortcut(e, { id: b.id, cell: null }, t)) return;
 
     if (e.key === 'Enter') {
       if (b.type === 'code' && !(e.ctrlKey || e.metaKey)) return; // 코드 안에서는 줄바꿈
@@ -475,11 +462,11 @@ export class Editor {
         cell.className = 'cell';
         cell.dataset.r = r;
         cell.dataset.c = c;
-        makeEditable(cell);
-        writeText(cell, value);
+        makeRichEditable(cell);
+        renderRuns(cell, cellRuns(value));
         cell.addEventListener('focus', () => (this.cellFocus = { id: b.id, r, c }));
         cell.addEventListener('input', () => {
-          b.rows[r][c] = readText(cell);
+          b.rows[r][c] = makeCell(readRuns(cell));
           this.emit();
         });
         cell.addEventListener('keydown', (e) => this.onCellKey(e, b, r, c, cell));
@@ -487,6 +474,11 @@ export class Editor {
           if (e.inputType === 'insertParagraph' || (e.inputType === 'insertLineBreak' && !this.shiftEnter)) {
             e.preventDefault();
             this.cellDown(b, r, c);
+          } else if (e.inputType === 'insertLineBreak') {
+            e.preventDefault();
+            this.cellLineBreak(b, r, c, cell);
+          } else if (/^format/.test(e.inputType)) {
+            e.preventDefault();
           }
           this.shiftEnter = false;
         });
@@ -498,8 +490,8 @@ export class Editor {
             this.render({ id: b.id, cell: { r, c }, offset: Infinity });
             this.emit();
           } else {
-            insertTextAtCaret(text.replace(/\r?\n$/, ''));
-            b.rows[r][c] = readText(cell);
+            insertPlainAtCaret(text.replace(/\r?\n$/, ''));
+            b.rows[r][c] = makeCell(readRuns(cell));
             this.emit();
           }
         });
@@ -550,9 +542,22 @@ export class Editor {
     row.appendChild(tools);
   }
 
+  cellLineBreak(b, r, c, cell) {
+    insertPlainAtCaret('\n');
+    ensureTrailingBr(cell);
+    b.rows[r][c] = makeCell(readRuns(cell));
+    this.emit();
+  }
+
   onCellKey(e, b, r, c, cell) {
     if (e.isComposing) return;
     this.shiftEnter = e.key === 'Enter' && e.shiftKey;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && this.shortcut(e, { id: b.id, cell: { r, c } }, cell)) return;
+    if (e.key === 'Enter' && e.shiftKey) {
+      e.preventDefault();
+      this.cellLineBreak(b, r, c, cell);
+      return;
+    }
     const cols = b.rows[0].length;
     if (e.key === 'Tab') {
       e.preventDefault();
@@ -585,7 +590,7 @@ export class Editor {
       }
       return;
     }
-    if (e.key === 'ArrowDown' && caretOffset(cell) === readText(cell).length) {
+    if (e.key === 'ArrowDown' && caretOffset(cell) === cellText(b.rows[r][c]).length) {
       e.preventDefault();
       if (r < b.rows.length - 1) this.focusBlockId(b.id, 0, { r: r + 1, c });
       else this.focusBlock(this.index(b.id) + 1, 0);
@@ -736,17 +741,57 @@ export class Editor {
     this.placeToolbar();
   }
 
+  // 단축키: Ctrl(또는 ⌘)+B 굵게, I 기울임, U 밑줄, K 링크. 처리했으면 true
+  shortcut(e, target, el) {
+    const k = e.key.toLowerCase();
+    const map = { b: 'b', i: 'i', u: 'u' };
+    if (!map[k] && k !== 'k') return false;
+    e.preventDefault();
+    const off = selectionOffsets(el);
+    if (off && off.end > off.start) {
+      this.saved = { ...target, start: off.start, end: off.end };
+      if (k === 'k') this.askLink();
+      else this.toggleMark(map[k]);
+    }
+    return true;
+  }
+
+  // 서식 막대가 고칠 곳: 본문 블록 글 또는 표 칸
+  targetEl(s) {
+    if (!s) return null;
+    if (!s.cell) return this.textEl(s.id);
+    const row = this.rowEl(s.id);
+    return row && row.querySelector(`.cell[data-r="${s.cell.r}"][data-c="${s.cell.c}"]`);
+  }
+
+  targetRuns(s) {
+    const b = s && this.block(s.id);
+    if (!b) return null;
+    if (s.cell) {
+      const row = b.rows && b.rows[s.cell.r];
+      return row && s.cell.c < row.length ? cellRuns(row[s.cell.c]) : null;
+    }
+    return isRich(b) ? getRuns(b) : null;
+  }
+
+  setTargetRuns(s, runs) {
+    const b = this.block(s.id);
+    if (s.cell) b.rows[s.cell.r][s.cell.c] = makeCell(runs);
+    else setRuns(b, runs);
+  }
+
   onSelectionChange() {
     if (!this.page) return;
     const sel = window.getSelection();
     if (!sel || !sel.rangeCount) return;
     const node = sel.anchorNode;
     const el = node && (node.nodeType === 1 ? node : node.parentElement);
-    const t = el && el.closest && el.closest('.blocks .block > .text');
+    const t = el && el.closest && el.closest('.blocks .block > .text, .blocks .cell');
     if (!t || !this.blocksEl.contains(t)) return; // 다른 곳(서식 막대, 입력 창 등)은 무시
-    const row = t.parentElement;
+    const row = t.closest('.block');
     const b = this.block(row.dataset.id);
-    if (!b || !isRich(b)) {
+    const isCell = t.classList.contains('cell');
+    if (!b || (!isCell && !isRich(b))) {
       this.hideToolbar();
       return;
     }
@@ -755,7 +800,8 @@ export class Editor {
       this.hideToolbar();
       return;
     }
-    this.saved = { id: b.id, start: off.start, end: off.end };
+    const cell = isCell ? { r: Number(t.dataset.r), c: Number(t.dataset.c) } : null;
+    this.saved = { id: b.id, cell, start: off.start, end: off.end };
     this.bar.hidden = false;
     this.refreshButtons();
     this.placeToolbar();
@@ -763,15 +809,14 @@ export class Editor {
 
   refreshButtons() {
     const s = this.saved;
-    const b = s && this.block(s.id);
-    if (!b) return;
-    const runs = getRuns(b);
+    const runs = this.targetRuns(s);
+    if (!runs) return;
     for (const k of ['b', 'i', 'u', 's']) this.fmtButtons[k].classList.toggle('on', allHave(runs, s.start, s.end, k));
   }
 
   placeToolbar() {
     if (!this.bar || this.bar.hidden || !this.saved) return;
-    const t = this.textEl(this.saved.id);
+    const t = this.targetEl(this.saved);
     if (!t) return;
     const sel = window.getSelection();
     let rect = null;
@@ -802,23 +847,23 @@ export class Editor {
   // 서식 바꾼 뒤 같은 글자를 다시 골라 둔다
   restyle(fn) {
     const s = this.saved;
-    const b = s && this.block(s.id);
-    const t = s && this.textEl(s.id);
-    if (!b || !t || !isRich(b) || s.end <= s.start) return;
-    this.pull(b, t);
-    setRuns(b, fn(getRuns(b), s.start, s.end));
-    renderRuns(t, getRuns(b));
-    setSelection(t, s.start, s.end);
+    const el = this.targetEl(s);
+    if (!s || !el || s.end <= s.start || !this.targetRuns(s)) return;
+    this.setTargetRuns(s, readRuns(el)); // 방금 친 글자까지 먼저 반영
+    const runs = fn(this.targetRuns(s), s.start, s.end);
+    this.setTargetRuns(s, runs);
+    renderRuns(el, this.targetRuns(s));
+    setSelection(el, s.start, s.end);
     this.refreshButtons();
     this.emit();
   }
 
   toggleMark(key) {
     const s = this.saved;
-    const b = s && this.block(s.id);
-    if (!b) return;
-    const on = allHave(getRuns(b), s.start, s.end, key);
-    this.restyle((runs, a, z) => applyMark(runs, a, z, key, on ? null : true));
+    const runs = this.targetRuns(s);
+    if (!runs) return;
+    const on = allHave(runs, s.start, s.end, key);
+    this.restyle((r, a, z) => applyMark(r, a, z, key, on ? null : true));
   }
 
   setMark(key, value) {
@@ -831,9 +876,9 @@ export class Editor {
 
   askLink() {
     const s = this.saved;
-    const b = s && this.block(s.id);
-    if (!b) return;
-    const cur = marksAt(getRuns(b), s.start).href || '';
+    const runs = this.targetRuns(s);
+    if (!runs) return;
+    const cur = marksAt(runs, s.start).href || '';
     const input = prompt('링크 주소를 넣어 주세요. 비우면 링크를 없애요.', cur || 'https://');
     if (input === null) return;
     if (!input.trim() || input.trim() === 'https://') {

@@ -143,3 +143,29 @@ test('구글 문서 사본에 표와 서식이 나온다', () => {
   t.header = false;
   assert.ok(!pageToHtml(p).includes('<b>항목</b>'));
 });
+
+test('표 칸 안 글자 서식: 저장, 검색, 사본', async () => {
+  const { cellText, cellRuns, makeCell } = await import('../js/blocks.js');
+  assert.equal(makeCell([{ t: '그냥' }]), '그냥'); // 서식 없으면 예전처럼 문자열
+  const fancy = makeCell([{ t: '빨강', color: 'red', b: true }, { t: ' 보통' }]);
+  assert.ok(Array.isArray(fancy));
+  assert.equal(cellText(fancy), '빨강 보통');
+  assert.deepEqual(cellRuns('옛 칸'), [{ t: '옛 칸' }]);
+  assert.deepEqual(cellRuns(''), []);
+
+  const t = createBlock('table');
+  t.rows = [['제목', '값'], [fancy, '3']];
+  const p = createPage({ title: '칸 서식' });
+  p.blocks = [t];
+  assert.ok(pageText(p).includes('빨강 보통 3'));
+  assert.ok(searchPages([p], '빨강').length === 1);
+  const html = pageToHtml(p);
+  assert.ok(html.includes('<span style="color:#d44c47"><b>빨강</b></span> 보통'));
+
+  // 드라이브에서 받은 칸 서식 다듬기
+  const clean = sanitizePage({ id: 'x', blocks: [{ type: 'table', rows: [[[{ t: 'a', i: true, href: 'javascript:1' }], [{ t: 'b' }], 5]] }] });
+  assert.deepEqual(clean.blocks[0].rows[0], [[{ t: 'a', i: true }], 'b', '5']);
+  // 줄, 칸 늘려도 서식 칸은 그대로
+  const grown = addCol(addRow(t.rows, 1), 0);
+  assert.equal(cellText(grown[2][1]), '빨강 보통');
+});

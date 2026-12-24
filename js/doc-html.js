@@ -1,5 +1,6 @@
 // 페이지를 구글 문서로 바꿀 HTML로 만든다 (드라이브가 HTML을 구글 문서로 변환해 줌)
 import { getRuns, runsToHtml } from './marks.js';
+import { cellRuns } from './blocks.js';
 
 function esc(text) {
   return String(text)
@@ -9,18 +10,17 @@ function esc(text) {
     .replace(/"/g, '&quot;');
 }
 
-function lines(text) {
-  return esc(text).replace(/\n/g, '<br>');
-}
-
 function tableHtml(b) {
   const rows = b.rows || [];
   const cell = 'border:1px solid #bbbbbb;padding:4pt 6pt;vertical-align:top';
   const body = rows.map((r, i) => {
     const head = b.header && i === 0;
-    const tds = r.map((c) => (head
-      ? `<td style="${cell};background:#f1f1ef"><b>${lines(c)}</b></td>`
-      : `<td style="${cell}">${lines(c) || '&nbsp;'}</td>`)).join('');
+    const tds = r.map((c) => {
+      const h = runsToHtml(cellRuns(c));
+      return head
+        ? `<td style="${cell};background:#f1f1ef"><b>${h}</b></td>`
+        : `<td style="${cell}">${h || '&nbsp;'}</td>`;
+    }).join('');
     return `<tr>${tds}</tr>`;
   }).join('');
   return `<table style="border-collapse:collapse">${body}</table><p>&nbsp;</p>`;

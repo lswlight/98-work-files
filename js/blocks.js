@@ -1,5 +1,5 @@
 // 블록과 페이지를 다루는 순수 함수 모음 (화면, 저장소와 상관없음)
-import { sanitizeRuns } from './marks.js';
+import { sanitizeRuns, normalize, runsText, hasMarks } from './marks.js';
 
 export const BLOCK_TYPES = {
   paragraph: { label: '텍스트', words: ['text', 'p', '글', '본문'] },
@@ -44,9 +44,36 @@ export function createBlock(type = 'paragraph', text = '') {
 
 // ---------- 표 ----------
 // 표는 rows: [[칸, 칸, ...], ...] 모양. 모든 줄의 칸 수가 같게 유지한다.
+// 칸 하나는 서식 없는 글(문자열)이거나, 서식이 있으면 서식 조각 목록(본문 runs와 같은 모양)이다.
+export function cellText(cell) {
+  if (typeof cell === 'string') return cell;
+  return Array.isArray(cell) ? runsText(cell) : '';
+}
+
+export function cellRuns(cell) {
+  if (Array.isArray(cell)) return normalize(cell);
+  const t = cellText(cell);
+  return t ? [{ t }] : [];
+}
+
+export function makeCell(runs) {
+  const n = normalize(runs);
+  return n.some(hasMarks) ? n : runsText(n);
+}
+
+function cleanCell(c) {
+  if (typeof c === 'string') return c;
+  if (Array.isArray(c)) {
+    const runs = c.filter((r) => r && typeof r === 'object' && typeof r.t === 'string');
+    const text = runs.map((r) => r.t).join('');
+    return sanitizeRuns(runs, text) || text;
+  }
+  return c == null ? '' : String(c);
+}
+
 export function cleanRows(rows) {
   let r = Array.isArray(rows) ? rows.filter(Array.isArray).slice(0, TABLE_MAX_ROWS) : [];
-  r = r.map((row) => row.slice(0, TABLE_MAX_COLS).map((c) => (typeof c === 'string' ? c : c == null ? '' : String(c))));
+  r = r.map((row) => row.slice(0, TABLE_MAX_COLS).map(cleanCell));
   const cols = Math.max(1, ...r.map((row) => row.length));
   if (!r.length) r = [['']];
   return r.map((row) => row.concat(Array(cols - row.length).fill('')));
@@ -99,7 +126,7 @@ export function pasteGrid(rows, r, c, text) {
 }
 
 export function isTableEmpty(b) {
-  return !b.rows || b.rows.every((row) => row.every((c) => !c.trim()));
+  return !b.rows || b.rows.every((row) => row.every((c) => !cellText(c).trim()));
 }
 
 export function createPage({ title = '', parentId = null, order = Date.now(), now = Date.now() } = {}) {
@@ -181,7 +208,7 @@ export function numberFor(blocks, index) {
 
 export function pageText(page) {
   return (page.blocks || [])
-    .map((b) => (b.type === 'table' && b.rows ? b.rows.map((r) => r.join(' ')).join('\n') : b.text || ''))
+    .map((b) => (b.type === 'table' && b.rows ? b.rows.map((r) => r.map(cellText).join(' ')).join('\n') : b.text || ''))
     .join('\n');
 }
 
