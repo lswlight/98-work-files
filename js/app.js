@@ -456,4 +456,30 @@ function bindUi() {
   setInterval(updateStatus, 30000);
 }
 
+// ---------- 앱으로 설치 (PWA) ----------
+function setupInstall() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
+  }
+  let deferred = null;
+  const btn = $('#install');
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferred = e;
+    btn.hidden = false;
+  });
+  btn.addEventListener('click', async () => {
+    if (!deferred) return;
+    deferred.prompt();
+    await deferred.userChoice;
+    deferred = null;
+    btn.hidden = true;
+  });
+  window.addEventListener('appinstalled', () => {
+    btn.hidden = true;
+    toast('홈 화면에 웹오피스 앱을 설치했어요.');
+  });
+}
+
+setupInstall();
 start();

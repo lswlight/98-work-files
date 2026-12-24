@@ -103,3 +103,5 @@ main { flex: 1; min-width: 0; height: 100vh; height: 100dvh; overflow-y: auto; }
   .editor { padding: 24px 16px 40vh; }
   .page-title { font-size: 1.8em; }
 }
+
+[hidden] { display: none !important; }
