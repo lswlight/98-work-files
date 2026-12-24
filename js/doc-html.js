@@ -26,7 +26,8 @@ function tableHtml(b) {
   return `<table style="border-collapse:collapse">${body}</table><p>&nbsp;</p>`;
 }
 
-export function pageToHtml(page) {
+// images: Map(이미지 id → { src: data 주소, w, h }) 가 있으면 사본에 그림도 넣는다
+export function pageToHtml(page, { images = new Map() } = {}) {
   const title = page.title || '제목 없음';
   const out = [];
   out.push(`<h1>${esc(title)}</h1>`);
@@ -58,6 +59,17 @@ export function pageToHtml(page) {
       case 'code': out.push(`<pre style="font-family:Consolas,monospace;background:#f3f3f3">${esc(t)}</pre>`); break;
       case 'divider': out.push('<hr>'); break;
       case 'table': out.push(tableHtml(b)); break;
+      case 'image': {
+        const img = b.image && images.get(b.image.id);
+        if (img && /^data:image\/(jpeg|png|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(img.src)) {
+          const w = Math.min(600, img.w || 600);
+          out.push(`<p><img src="${img.src}" width="${w}"></p>`);
+        } else {
+          out.push('<p style="color:#888888">[이미지]</p>');
+        }
+        if (t) out.push(`<p style="color:#666666;font-size:9pt">${esc(t)}</p>`);
+        break;
+      }
       default: out.push(`<p>${t ? rich : '&nbsp;'}</p>`);
     }
   }

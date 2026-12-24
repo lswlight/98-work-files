@@ -28,7 +28,8 @@ test('"/" 메뉴 검색', () => {
   assert.equal(slashQuery('/제목'), '제목');
   assert.equal(slashQuery('글/'), null);
   const all = filterBlockTypes('');
-  assert.equal(all.length, 11);
+  assert.equal(all.length, 12);
+  assert.ok(filterBlockTypes('사진').some((x) => x.type === 'image'));
   assert.ok(filterBlockTypes('표').some((x) => x.type === 'table'));
   assert.deepEqual(filterBlockTypes('제목').map((x) => x.type), ['h1', 'h2', 'h3']);
   assert.ok(filterBlockTypes('체크').some((x) => x.type === 'todo'));

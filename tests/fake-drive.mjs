@@ -89,7 +89,9 @@ export function makeFakeDrive({ token = 'tok' } = {}) {
     if (m) {
       const f = files.get(decodeURIComponent(m[1]));
       if (!f) return json(404, { error: { message: 'File not found' } });
-      if (method === 'GET' && u.searchParams.get('alt') === 'media') return { ok: true, status: 200, text: async () => f.content };
+      if (method === 'GET' && u.searchParams.get('alt') === 'media') {
+        return { ok: true, status: 200, text: async () => (typeof f.content === 'string' ? f.content : ''), blob: async () => (f.content instanceof Blob ? f.content : new Blob([f.content || ''], { type: f.mimeType })) };
+      }
       if (method === 'GET') return json(200, pub(f));
       if (method === 'PATCH') {
         Object.assign(f, JSON.parse(opts.body));

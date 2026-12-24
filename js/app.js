@@ -6,6 +6,7 @@ import { DriveClient } from './drive.js';
 import { GoogleAuth } from './auth.js';
 import { SyncEngine, isDirty, DOC_QUIET_MS } from './sync.js';
 import { Editor } from './editor.js';
+import { prepareImage } from './images.js';
 
 const $ = (sel) => document.querySelector(sel);
 const store = new IdbStore();
@@ -26,7 +27,49 @@ const state = {
   error: '',
 };
 
-const editor = new Editor($('#editor'), { onChange: onEdit });
+// ---------- 이미지 ----------
+const imageUrls = new Map(); // 이미지 id → 화면에 쓸 임시 주소
+
+// 사진 고르기 창을 열고(또는 붙여 넣은 사진을 받아) 기기에 저장한다. 드라이브에는 다음 동기화 때 올라간다.
+function pickImage(given) {
+  const take = async (file) => {
+    if (!file) return null;
+    const img = await prepareImage(file);
+    const id = newId();
+    await store.putImage({ id, blob: img.blob, mime: img.mime, w: img.w, h: img.h });
+    imageUrls.set(id, URL.createObjectURL(img.blob));
+    scheduleSync(1500);
+    return { id, w: img.w, h: img.h };
+  };
+  if (given) return take(given);
+  return new Promise((resolve, reject) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.addEventListener('change', () => take(input.files && input.files[0]).then(resolve, reject));
+    input.addEventListener('cancel', () => resolve(null));
+    input.click();
+  });
+}
+
+async function imageUrl(id) {
+  if (imageUrls.has(id)) return imageUrls.get(id);
+  let rec = await store.getImage(id);
+  if ((!rec || !rec.blob) && auth.hasValidToken() && navigator.onLine) {
+    try {
+      rec = await engine.loadImage(id); // 다른 기기에서 넣은 사진은 드라이브에서 받아 온다
+    } catch (e) {
+      if (e && e.status === 401) auth.expire();
+      rec = null;
+    }
+  }
+  if (!rec || !rec.blob) return null;
+  const url = URL.createObjectURL(rec.blob);
+  imageUrls.set(id, url);
+  return url;
+}
+
+const editor = new Editor($('#editor'), { onChange: onEdit, images: { pick: pickImage, url: imageUrl } });
 
 // ---------- 시작 ----------
 async function start() {
@@ -338,7 +381,12 @@ async function syncNow() {
       editor.load(cur); // 다른 기기에서 고친 내용이 내려옴
     }
     renderSidebar();
+    editor.refreshImages();
     state.lastSyncOk = Date.now();
+    if (report.imageError && !state.imageErrorShown) {
+      state.imageErrorShown = true;
+      toast('사진을 드라이브에 올리지 못했어요. 사진은 이 기기에 있고, 다음 저장 때 다시 올려 볼게요.');
+    }
     if (report.docError && !state.docErrorShown) {
       state.docErrorShown = true;
       toast('글은 드라이브에 저장됐지만, Word, PDF 읽기용 사본은 만들지 못했어요. 다음 저장 때 다시 해 볼게요.');

@@ -15,16 +15,25 @@ import {
 const PLACEHOLDER = {
   paragraph: '"/"를 누르면 블록 종류를 고를 수 있어요',
   h1: '제목 1', h2: '제목 2', h3: '제목 3',
-  bullet: '목록', numbered: '목록', todo: '할 일', quote: '인용', code: '코드',
+  bullet: '목록', numbered: '목록', todo: '할 일', quote: '인용', code: '코드', image: '사진 설명 (안 써도 돼요)',
 };
-const PLAIN_TYPES = new Set(['code']); // 서식 없이 글만 쓰는 블록
+const PLAIN_TYPES = new Set(['code', 'image']); // 서식 없이 글만 쓰는 블록 (이미지는 설명 글)
 
 const isRich = (b) => !PLAIN_TYPES.has(b.type) && b.type !== 'divider' && b.type !== 'table';
 
+// 클립보드에 들어 있는 사진 파일
+function pastedImage(e) {
+  const items = (e.clipboardData && e.clipboardData.files) || [];
+  for (const f of items) if (f && /^image\//.test(f.type)) return f;
+  return null;
+}
+
 export class Editor {
-  constructor(root, { onChange } = {}) {
+  // images: { pick(file?) → Promise<{id,w,h}|null>, url(id) → Promise<string|null> }
+  constructor(root, { onChange, images } = {}) {
     this.root = root;
     this.onChange = onChange || (() => {});
+    this.images = images || { pick: async () => null, url: async () => null };
     this.page = null;
     this.menu = null; // "/" 메뉴 { blockId, items, index, el }
     this.shiftEnter = false;
@@ -131,6 +140,7 @@ export class Editor {
       this.renderTable(b, row);
       return row;
     }
+    if (b.type === 'image') this.renderImage(b, row);
 
     if (b.type === 'bullet') {
       const m = document.createElement('span');
@@ -302,6 +312,11 @@ export class Editor {
 
   onPaste(e, b, t) {
     e.preventDefault();
+    const file = pastedImage(e);
+    if (file) {
+      this.addImage(b, file);
+      return;
+    }
     const text = ((e.clipboardData && e.clipboardData.getData('text/plain')) || '').replace(/\r\n?/g, '\n');
     if (!text) return;
     const lines = text.split('\n');
@@ -340,10 +355,17 @@ export class Editor {
   // ---------- 블록 바꾸기 ----------
   // rest: 새 블록에 남길 글 (서식 조각 목록)
   convert(b, type, rest = getRuns(b), checked) {
+    if (type === 'image') {
+      this.closeMenu();
+      setRuns(b, []);
+      this.pickImageFor(b); // 사진을 고르면 그때 이미지 블록으로 바뀐다
+      return;
+    }
     b.type = type;
     delete b.checked;
     delete b.rows;
     delete b.header;
+    delete b.image;
     if (type === 'divider' || type === 'table') setRuns(b, []);
     else if (PLAIN_TYPES.has(type)) {
       b.text = rest.map((r) => r.t).join('');
@@ -371,6 +393,10 @@ export class Editor {
 
   splitBlock(b, t) {
     this.pull(b, t);
+    if (b.type === 'image') {
+      this.insertAfter(b.id, createBlock('paragraph')); // 사진 설명에서 Enter: 아래에 새 줄
+      return;
+    }
     const off = caretOffset(t) ?? b.text.length;
     if (LIST_TYPES.has(b.type) && b.text === '') {
       this.convert(b, 'paragraph', []);
@@ -394,6 +420,11 @@ export class Editor {
 
   backspaceAtStart(b) {
     const i = this.index(b.id);
+    if (b.type === 'image') {
+      // 사진 설명 맨 앞에서 지우기: 사진은 그대로 두고 위 블록으로만 옮겨 간다
+      if (i > 0) this.focusBlock(i - 1, Infinity);
+      return;
+    }
     if (b.type !== 'paragraph') {
       this.convert(b, 'paragraph', getRuns(b));
       return;
@@ -444,6 +475,115 @@ export class Editor {
     const j = Math.max(0, Math.min(this.page.blocks.length - 1, focusDir < 0 ? i - 1 : i));
     const target = this.page.blocks[j];
     this.render({ id: target.id, offset: focusDir < 0 ? Infinity : 0, cell: focusDir < 0 ? 'last' : 'first' });
+    this.emit();
+  }
+
+  // ---------- 이미지 ----------
+  renderImage(b, row) {
+    const fig = document.createElement('div');
+    fig.className = 'img-wrap';
+    const box = document.createElement('div');
+    box.className = 'img-box';
+    if (b.image.w && b.image.h) box.style.aspectRatio = `${b.image.w} / ${b.image.h}`;
+    box.textContent = '사진 불러오는 중…';
+    fig.appendChild(box);
+    row.appendChild(fig);
+    this.showImage(b, box);
+
+    const tools = document.createElement('div');
+    tools.className = 'table-tools img-tools';
+    const tool = (label, fn, cls) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      if (cls) btn.classList.add(cls);
+      btn.addEventListener('click', fn);
+      tools.appendChild(btn);
+    };
+    tool('사진 바꾸기', () => this.pickImageFor(b, true));
+    tool('사진 지우기', () => {
+      if (confirm('이 사진을 지울까요?')) this.removeBlock(b.id, -1);
+    }, 'danger');
+    // 도구는 설명 칸 뒤에 붙인다 (renderBlock이 설명 칸을 먼저 붙인 뒤)
+    queueMicrotask(() => row.appendChild(tools));
+  }
+
+  async showImage(b, box) {
+    let url = null;
+    try {
+      url = await this.images.url(b.image.id);
+    } catch (_) {
+      url = null;
+    }
+    if (!box.isConnected) return;
+    if (!url) {
+      box.textContent = '사진은 인터넷에 연결되고 구글 로그인이 되면 보여요.';
+      box.classList.add('missing');
+      return;
+    }
+    const img = document.createElement('img');
+    img.alt = b.text || '사진';
+    img.src = url;
+    img.loading = 'lazy';
+    box.textContent = '';
+    box.classList.remove('missing');
+    box.style.aspectRatio = '';
+    box.appendChild(img);
+  }
+
+  // 화면에 못 띄운 사진을 다시 불러 본다 (드라이브에서 받아 온 뒤)
+  refreshImages() {
+    for (const box of this.blocksEl.querySelectorAll('.img-box.missing')) {
+      const b = this.block(box.closest('.block').dataset.id);
+      if (b && b.image) {
+        box.textContent = '사진 불러오는 중…';
+        this.showImage(b, box);
+      }
+    }
+  }
+
+  async pickImageFor(b, replace = false) {
+    let got = null;
+    try {
+      got = await this.images.pick();
+    } catch (e) {
+      alert(e.message || '사진을 넣지 못했어요.');
+    }
+    if (!got) {
+      if (!replace) this.render({ id: b.id, offset: 0 });
+      return;
+    }
+    this.setImage(b, got);
+  }
+
+  async addImage(b, file) {
+    let got = null;
+    try {
+      got = await this.images.pick(file);
+    } catch (e) {
+      alert(e.message || '사진을 넣지 못했어요.');
+      return;
+    }
+    if (!got) return;
+    if (b.type === 'paragraph' && !b.text) this.setImage(b, got);
+    else {
+      const nb = createBlock('paragraph');
+      this.page.blocks.splice(this.index(b.id) + 1, 0, nb);
+      this.setImage(nb, got);
+    }
+  }
+
+  setImage(b, got) {
+    const wasImage = b.type === 'image' && b.image;
+    b.type = 'image';
+    if (!wasImage) b.text = '';
+    delete b.runs;
+    delete b.checked;
+    b.image = { id: got.id, w: got.w, h: got.h };
+    const i = this.index(b.id);
+    const next = this.page.blocks[i + 1];
+    if (!(next && next.type === 'paragraph' && !next.text)) this.page.blocks.splice(i + 1, 0, createBlock('paragraph'));
+    this.render({ id: this.page.blocks[i + 1].id, offset: 0 });
     this.emit();
   }
 

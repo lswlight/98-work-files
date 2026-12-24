@@ -24,10 +24,20 @@ export class MemoryStore {
   async setMeta(key, value) {
     this.meta.set(key, structuredClone(value));
   }
+  async getImage(id) {
+    return this.images && this.images.has(id) ? { ...this.images.get(id) } : null;
+  }
+  async putImage(rec) {
+    if (!this.images) this.images = new Map();
+    this.images.set(rec.id, { ...rec });
+  }
+  async forgetImageUploads() {
+    for (const [id, rec] of this.images || []) this.images.set(id, { ...rec, fileId: undefined });
+  }
 }
 
 const DB_NAME = 'web-office';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 function req(r) {
   return new Promise((resolve, reject) => {
@@ -49,6 +59,7 @@ export class IdbStore {
           const db = r.result;
           if (!db.objectStoreNames.contains('pages')) db.createObjectStore('pages', { keyPath: 'id' });
           if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
+          if (!db.objectStoreNames.contains('images')) db.createObjectStore('images', { keyPath: 'id' });
         };
         r.onsuccess = () => resolve(r.result);
         r.onerror = () => reject(r.error);
@@ -84,5 +95,16 @@ export class IdbStore {
   }
   setMeta(key, value) {
     return this.tx('meta', 'readwrite', (s) => req(s.put(value, key)));
+  }
+  // 이미지: { id, blob, mime, w, h, fileId? }
+  async getImage(id) {
+    return (await this.tx('images', 'readonly', (s) => req(s.get(id)))) || null;
+  }
+  putImage(rec) {
+    return this.tx('images', 'readwrite', (s) => req(s.put(rec)));
+  }
+  async forgetImageUploads() {
+    const all = await this.tx('images', 'readonly', (s) => req(s.getAll()));
+    for (const rec of all) if (rec.fileId) await this.putImage({ ...rec, fileId: undefined });
   }
 }

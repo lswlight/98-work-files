@@ -4,13 +4,17 @@
 //  - 드라이브 쪽이 더 새로우면 받아 온다.
 //  - 양쪽 다 바뀌었으면 하나도 지우지 않고 기기 쪽을 "충돌 사본" 페이지로 남긴다.
 
-import { sanitizePage, pageForUpload, newId } from './blocks.js';
+import { sanitizePage, pageForUpload, newId, imageIdsOf, isImageId } from './blocks.js';
+import { blobToDataUri, extFor } from './images.js';
 import { pageToHtml, docName } from './doc-html.js';
 import { DOCX_MIME, PDF_MIME } from './drive.js';
 
 export const FOLDER_NAME = '웹오피스';
 const FILE_PREFIX = 'page-';
 export const DOCS_FOLDER_NAME = '읽기용 문서';
+export const IMAGES_FOLDER_NAME = '이미지';
+// 어느 페이지에도 안 쓰이는 이미지는 하루가 지나야 휴지통으로 (다른 기기가 막 올리는 중일 수 있어서)
+export const IMAGE_ORPHAN_MS = 24 * 60 * 60 * 1000;
 // 고치는 중에는 구글 문서를 계속 새로 만들지 않고, 15초 동안 손을 안 대면 그때 고친다
 export const DOC_QUIET_MS = 15000;
 
@@ -54,6 +58,9 @@ export class SyncEngine {
   async forgetDrive() {
     await this.store.setMeta('folderId', null);
     await this.store.setMeta('docsFolderId', null);
+    await this.store.setMeta('imagesFolderId', null);
+    await this.store.setMeta('imageIndex', {});
+    if (this.store.forgetImageUploads) await this.store.forgetImageUploads();
     for (const p of await this.store.getAllPages()) {
       if (p.drive) {
         delete p.drive;
@@ -145,6 +152,16 @@ export class SyncEngine {
       }
     }
 
+    // 2.5) 새 이미지를 먼저 올린다 (페이지에는 이미지 id만 있으니, 다른 기기가 받아 갈 수 있게)
+    let imagesFolder = null;
+    try {
+      imagesFolder = await this.imagesFolderId(folderId);
+      Object.assign(report, await this._uploadImages(imagesFolder));
+    } catch (e) {
+      if (e && e.status === 401) throw e;
+      report.imageError = (e && e.message) || String(e);
+    }
+
     // 3) 기기에서 바뀐 것 올리기
     for (const p of await this.store.getAllPages()) {
       if (!isDirty(p)) continue;
@@ -192,6 +209,15 @@ export class SyncEngine {
       report.uploaded++;
     }
 
+    // 3.5) 어느 페이지에도 안 쓰는 이미지 치우기
+    if (imagesFolder) {
+      try {
+        report.imagesTrashed = await this._cleanImages(imagesFolder);
+      } catch (e) {
+        if (e && e.status === 401) throw e;
+      }
+    }
+
     // 4) Word, PDF 읽기용 사본 맞추기 (실패해도 글 저장에는 영향 없음)
     try {
       Object.assign(report, await this._syncDocs(folderId));
@@ -202,6 +228,91 @@ export class SyncEngine {
 
     await this.store.setMeta('lastSync', this.now());
     return report;
+  }
+
+  async imagesFolderId(folderId) {
+    let id = await this.store.getMeta('imagesFolderId');
+    if (id) {
+      const f = await this.drive.getFile(id);
+      if (f && !f.trashed) return id;
+    }
+    const f = await this.drive.ensureFolder(IMAGES_FOLDER_NAME, folderId);
+    await this.store.setMeta('imagesFolderId', f.id);
+    await this.store.setMeta('imageIndex', {});
+    return f.id;
+  }
+
+  async _listImages(imagesFolder) {
+    const files = (await this.drive.listFolder(imagesFolder)).filter(
+      (f) => f.appProperties && f.appProperties.kind === 'image' && isImageId(f.appProperties.imageId)
+    );
+    const index = {};
+    for (const f of files) if (!index[f.appProperties.imageId]) index[f.appProperties.imageId] = f.id;
+    await this.store.setMeta('imageIndex', index); // 다른 기기 이미지를 받을 때 쓰는 목록 (이미지 id → 드라이브 파일)
+    return { files, index };
+  }
+
+  async _uploadImages(imagesFolder) {
+    const out = { imagesUploaded: 0 };
+    const { index } = await this._listImages(imagesFolder);
+    const used = imageIdsOf(await this.store.getAllPages());
+    for (const id of used) {
+      if (index[id]) continue;
+      const rec = this.store.getImage ? await this.store.getImage(id) : null;
+      if (!rec || !rec.blob) continue; // 이 기기에 없는 이미지는 다른 기기가 올린다
+      const f = await this.drive.createFileMeta({
+        folderId: imagesFolder,
+        name: `img-${id}.${extFor(rec.mime)}`,
+        mimeType: rec.mime,
+        appProperties: { kind: 'image', imageId: id },
+      });
+      await this.drive.uploadBytes(f.id, rec.blob, rec.mime);
+      index[id] = f.id;
+      await this.store.putImage({ ...rec, fileId: f.id });
+      out.imagesUploaded++;
+    }
+    await this.store.setMeta('imageIndex', index);
+    return out;
+  }
+
+  async _cleanImages(imagesFolder) {
+    const { files } = await this._listImages(imagesFolder);
+    const used = imageIdsOf(await this.store.getAllPages());
+    let n = 0;
+    for (const f of files) {
+      const age = this.now() - (Date.parse(f.modifiedTime) || this.now());
+      if (!used.has(f.appProperties.imageId) && age > IMAGE_ORPHAN_MS) {
+        await this.trashQuiet(f.id);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  // 이미지를 기기에서 찾고, 없으면 드라이브에서 받아 기기에 보관한다
+  async loadImage(id) {
+    const rec = this.store.getImage ? await this.store.getImage(id) : null;
+    if (rec && rec.blob) return rec;
+    const index = (await this.store.getMeta('imageIndex')) || {};
+    if (!index[id]) return null;
+    const blob = await this.drive.downloadBlob(index[id]);
+    const got = { id, blob, mime: blob.type || 'image/jpeg', w: 0, h: 0, fileId: index[id] };
+    await this.store.putImage(got);
+    return got;
+  }
+
+  async imagesForHtml(page) {
+    const map = new Map();
+    for (const b of page.blocks || []) {
+      if (b.type !== 'image' || !b.image || map.has(b.image.id)) continue;
+      try {
+        const rec = await this.loadImage(b.image.id);
+        if (rec) map.set(b.image.id, { src: await blobToDataUri(rec.blob, rec.mime), w: b.image.w || rec.w, h: b.image.h || rec.h });
+      } catch (e) {
+        if (e && e.status === 401) throw e;
+      }
+    }
+    return map;
   }
 
   async docsFolderId(folderId) {
@@ -258,7 +369,7 @@ export class SyncEngine {
       const tmp = await this.drive.createDoc({
         folderId: docsFolder,
         name: '변환 중 (곧 지워져요)',
-        html: pageToHtml(p),
+        html: pageToHtml(p, { images: await this.imagesForHtml(p) }),
         appProperties: { kind: 'tmp', pageId: p.id },
       });
       try {

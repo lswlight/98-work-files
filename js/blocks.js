@@ -13,6 +13,7 @@ export const BLOCK_TYPES = {
   code: { label: '코드', words: ['code', '코드'] },
   divider: { label: '구분선', words: ['divider', 'hr', 'line', '구분선', '선'] },
   table: { label: '표', words: ['table', '표', '테이블', '엑셀'] },
+  image: { label: '이미지', words: ['image', 'img', 'photo', '이미지', '사진', '그림'] },
 };
 
 export const LIST_TYPES = new Set(['bullet', 'numbered', 'todo']);
@@ -123,6 +124,28 @@ export function pasteGrid(rows, r, c, text) {
     if (out[r + i] && out[r + i][c + j] !== undefined) out[r + i][c + j] = cell;
   }));
   return out;
+}
+
+// ---------- 이미지 ----------
+// 이미지 블록: { type: 'image', text: 설명 글, image: { id, w, h } }
+// 그림 파일은 드라이브 "웹오피스/이미지" 폴더에 따로 있고, 페이지에는 이미지 id만 적는다.
+export function isImageId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9-]{1,64}$/.test(id);
+}
+
+export function cleanImage(img) {
+  if (!img || typeof img !== 'object' || !isImageId(img.id)) return null;
+  const n = (v) => (typeof v === 'number' && isFinite(v) && v > 0 ? Math.round(v) : 0);
+  return { id: img.id, w: n(img.w), h: n(img.h) };
+}
+
+export function imageIdsOf(pages) {
+  const ids = new Set();
+  for (const p of pages) {
+    if (p.deleted) continue;
+    for (const b of p.blocks || []) if (b.type === 'image' && b.image && isImageId(b.image.id)) ids.add(b.image.id);
+  }
+  return ids;
 }
 
 export function isTableEmpty(b) {
@@ -285,7 +308,12 @@ export function sanitizePage(raw) {
       const type = BLOCK_TYPES[b.type] ? b.type : 'paragraph';
       const out = { id: typeof b.id === 'string' && b.id ? b.id : newId(), type, text: typeof b.text === 'string' ? b.text : '' };
       if (type === 'todo') out.checked = !!b.checked;
-      const runs = type === 'table' || type === 'code' || type === 'divider' ? null : sanitizeRuns(b.runs, out.text);
+      const runs = type === 'table' || type === 'code' || type === 'divider' || type === 'image' ? null : sanitizeRuns(b.runs, out.text);
+      if (type === 'image') {
+        const img = cleanImage(b.image);
+        if (!img) return { id: out.id, type: 'paragraph', text: out.text };
+        out.image = img;
+      }
       if (runs) out.runs = runs;
       if (type === 'table') {
         out.text = '';

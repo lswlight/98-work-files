@@ -42,6 +42,7 @@ export class DriveClient {
     }
     if (res.status === 204) return null;
     if (opts.raw === 'buffer') return res.arrayBuffer();
+    if (opts.raw === 'blob') return res.blob();
     return opts.raw ? res.text() : res.json();
   }
 
@@ -138,6 +139,10 @@ export class DriveClient {
       `--${boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n${html}\r\n` +
       `--${boundary}--`;
     return this.call(url, { method, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
+  }
+
+  downloadBlob(fileId) {
+    return this.call(`${API}/files/${encodeURIComponent(fileId)}?alt=media`, { raw: 'blob' });
   }
 
   // 구글 문서를 Word(.docx)나 PDF로 받아 온다
