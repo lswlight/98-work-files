@@ -1,4 +1,5 @@
 // 페이지를 구글 문서로 바꿀 HTML로 만든다 (드라이브가 HTML을 구글 문서로 변환해 줌)
+import { getRuns, runsToHtml } from './marks.js';
 
 function esc(text) {
   return String(text)
@@ -10,6 +11,19 @@ function esc(text) {
 
 function lines(text) {
   return esc(text).replace(/\n/g, '<br>');
+}
+
+function tableHtml(b) {
+  const rows = b.rows || [];
+  const cell = 'border:1px solid #bbbbbb;padding:4pt 6pt;vertical-align:top';
+  const body = rows.map((r, i) => {
+    const head = b.header && i === 0;
+    const tds = r.map((c) => (head
+      ? `<td style="${cell};background:#f1f1ef"><b>${lines(c)}</b></td>`
+      : `<td style="${cell}">${lines(c) || '&nbsp;'}</td>`)).join('');
+    return `<tr>${tds}</tr>`;
+  }).join('');
+  return `<table style="border-collapse:collapse">${body}</table><p>&nbsp;</p>`;
 }
 
 export function pageToHtml(page) {
@@ -32,17 +46,19 @@ export function pageToHtml(page) {
       }
     }
     const t = b.text || '';
+    const rich = runsToHtml(getRuns(b)); // 글자 서식까지 넣은 글
     switch (b.type) {
-      case 'h1': out.push(`<h1>${lines(t)}</h1>`); break;
-      case 'h2': out.push(`<h2>${lines(t)}</h2>`); break;
-      case 'h3': out.push(`<h3>${lines(t)}</h3>`); break;
+      case 'h1': out.push(`<h1>${rich}</h1>`); break;
+      case 'h2': out.push(`<h2>${rich}</h2>`); break;
+      case 'h3': out.push(`<h3>${rich}</h3>`); break;
       case 'bullet':
-      case 'numbered': out.push(`<li>${lines(t)}</li>`); break;
-      case 'todo': out.push(`<p>${b.checked ? '☑' : '☐'} ${b.checked ? `<s>${lines(t)}</s>` : lines(t)}</p>`); break;
-      case 'quote': out.push(`<blockquote><p style="color:#555555">${lines(t)}</p></blockquote>`); break;
+      case 'numbered': out.push(`<li>${rich}</li>`); break;
+      case 'todo': out.push(`<p>${b.checked ? '☑' : '☐'} ${b.checked ? `<s>${rich}</s>` : rich}</p>`); break;
+      case 'quote': out.push(`<blockquote><p style="color:#555555">${rich}</p></blockquote>`); break;
       case 'code': out.push(`<pre style="font-family:Consolas,monospace;background:#f3f3f3">${esc(t)}</pre>`); break;
       case 'divider': out.push('<hr>'); break;
-      default: out.push(`<p>${t ? lines(t) : '&nbsp;'}</p>`);
+      case 'table': out.push(tableHtml(b)); break;
+      default: out.push(`<p>${t ? rich : '&nbsp;'}</p>`);
     }
   }
   close();

@@ -1,23 +1,34 @@
-// 노션식 블록 편집 화면
+// 노션식 블록 편집 화면 (글자 서식, 표 포함)
 import {
   BLOCK_TYPES, createBlock, detectShortcut, slashQuery, filterBlockTypes,
-  typeAfterEnter, splitText, numberFor, LIST_TYPES,
+  typeAfterEnter, numberFor, LIST_TYPES, emptyRows, addRow, addCol, removeRow, removeCol, pasteGrid, isTableEmpty,
 } from './blocks.js';
-import { readText, writeText, caretOffset, selectionCollapsed, setCaret, insertTextAtCaret, makeEditable } from './dom-text.js';
+import {
+  getRuns, setRuns, splitRuns, applyMark, clearMarks, allHave, marksAt, safeHref, SIZES, COLORS,
+} from './marks.js';
+import {
+  readText, writeText, caretOffset, selectionCollapsed, setCaret, insertTextAtCaret, makeEditable,
+  readRuns, renderRuns, selectionOffsets, setSelection, insertPlainAtCaret, makeRichEditable, ensureTrailingBr,
+} from './dom-text.js';
 
 const PLACEHOLDER = {
   paragraph: '"/"를 누르면 블록 종류를 고를 수 있어요',
   h1: '제목 1', h2: '제목 2', h3: '제목 3',
   bullet: '목록', numbered: '목록', todo: '할 일', quote: '인용', code: '코드',
 };
+const PLAIN_TYPES = new Set(['code']); // 서식 없이 글만 쓰는 블록
+
+const isRich = (b) => !PLAIN_TYPES.has(b.type) && b.type !== 'divider' && b.type !== 'table';
 
 export class Editor {
   constructor(root, { onChange } = {}) {
     this.root = root;
     this.onChange = onChange || (() => {});
     this.page = null;
-    this.menu = null; // { blockId, items, index, el }
+    this.menu = null; // "/" 메뉴 { blockId, items, index, el }
     this.shiftEnter = false;
+    this.saved = null; // 서식 막대가 쓸 선택 범위 { id, start, end }
+    this.cellFocus = null; // 마지막으로 누른 표 칸 { id, r, c }
 
     this.titleEl = document.createElement('div');
     this.titleEl.className = 'page-title';
@@ -28,16 +39,14 @@ export class Editor {
     this.tailEl = document.createElement('div');
     this.tailEl.className = 'blocks-tail';
     root.append(this.titleEl, this.blocksEl, this.tailEl);
+    this.buildToolbar();
 
     this.titleEl.addEventListener('input', () => {
       this.page.title = readText(this.titleEl).replace(/\n/g, ' ').trim();
       this.emit(true);
     });
     this.titleEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.isComposing) {
-        e.preventDefault();
-        this.focusBlock(0, 0);
-      } else if (e.key === 'ArrowDown') {
+      if ((e.key === 'Enter' && !e.isComposing) || e.key === 'ArrowDown') {
         e.preventDefault();
         this.focusBlock(0, 0);
       }
@@ -47,10 +56,19 @@ export class Editor {
       insertTextAtCaret((e.clipboardData.getData('text/plain') || '').replace(/\s*\n\s*/g, ' '));
     });
     this.tailEl.addEventListener('click', () => this.focusEnd());
+    document.addEventListener('selectionchange', () => this.onSelectionChange());
+    this.blocksEl.addEventListener('click', (e) => {
+      const link = e.target.closest && e.target.closest('.mk[data-href]');
+      if (link && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        window.open(link.dataset.href, '_blank', 'noopener');
+      }
+    });
   }
 
   load(page) {
     this.closeMenu();
+    this.hideToolbar();
     this.page = page;
     writeText(this.titleEl, page.title || '');
     this.render();
@@ -64,14 +82,23 @@ export class Editor {
     return this.page.blocks.findIndex((b) => b.id === id);
   }
 
+  block(id) {
+    return this.page.blocks.find((b) => b.id === id);
+  }
+
+  rowEl(id) {
+    return this.blocksEl.querySelector(`[data-id="${CSS.escape(id)}"]`);
+  }
+
   textEl(id) {
-    return this.blocksEl.querySelector(`[data-id="${CSS.escape(id)}"] .text`);
+    const row = this.rowEl(id);
+    return row ? row.querySelector(':scope > .text') : null;
   }
 
   render(focus) {
     this.blocksEl.textContent = '';
     this.page.blocks.forEach((b, i) => this.blocksEl.appendChild(this.renderBlock(b, i)));
-    if (focus) this.focusBlockId(focus.id, focus.offset);
+    if (focus) this.focusBlockId(focus.id, focus.offset, focus.cell, focus.end);
   }
 
   renderBlock(b, i) {
@@ -97,6 +124,10 @@ export class Editor {
           this.focusBlock(this.index(b.id) + 1, 0);
         }
       });
+      return row;
+    }
+    if (b.type === 'table') {
+      this.renderTable(b, row);
       return row;
     }
 
@@ -128,8 +159,13 @@ export class Editor {
     const t = document.createElement('div');
     t.className = 'text';
     t.dataset.placeholder = PLACEHOLDER[b.type] || '';
-    makeEditable(t);
-    writeText(t, b.text);
+    if (isRich(b)) {
+      makeRichEditable(t);
+      renderRuns(t, getRuns(b));
+    } else {
+      makeEditable(t);
+      writeText(t, b.text);
+    }
     row.appendChild(t);
 
     t.addEventListener('input', () => this.onInput(b, t));
@@ -142,13 +178,21 @@ export class Editor {
     return row;
   }
 
+  // 화면 칸 → 블록 자료
+  pull(b, t) {
+    if (isRich(b)) setRuns(b, readRuns(t));
+    else b.text = readText(t);
+  }
+
   // ---------- 입력 ----------
   onInput(b, t) {
-    b.text = readText(t);
+    this.pull(b, t);
     if (b.type === 'paragraph') {
       const sc = detectShortcut(b.text);
       if (sc) {
-        this.convert(b, sc.type, sc.rest, sc.checked);
+        const prefix = b.text.length - sc.rest.length;
+        const rest = splitRuns(getRuns(b), prefix)[1];
+        this.convert(b, sc.type, rest, sc.checked);
         return;
       }
     }
@@ -183,9 +227,31 @@ export class Editor {
     if (e.isComposing) return;
     this.shiftEnter = e.key === 'Enter' && e.shiftKey;
 
+    // 단축키: Ctrl(또는 ⌘)+B 굵게, I 기울임, U 밑줄, K 링크
+    if ((e.ctrlKey || e.metaKey) && isRich(b) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      const map = { b: 'b', i: 'i', u: 'u' };
+      if (map[k] || k === 'k') {
+        const off = selectionOffsets(t);
+        if (off && off.end > off.start) {
+          e.preventDefault();
+          this.saved = { id: b.id, start: off.start, end: off.end };
+          if (k === 'k') this.askLink();
+          else this.toggleMark(map[k]);
+        }
+        return;
+      }
+    }
+
     if (e.key === 'Enter') {
       if (b.type === 'code' && !(e.ctrlKey || e.metaKey)) return; // 코드 안에서는 줄바꿈
-      if (e.shiftKey && b.type !== 'code') return; // Shift+Enter는 블록 안 줄바꿈
+      if (e.shiftKey && b.type !== 'code') {
+        if (isRich(b)) {
+          e.preventDefault();
+          this.lineBreak(b, t);
+        }
+        return; // Shift+Enter는 블록 안 줄바꿈
+      }
       e.preventDefault();
       if (b.type === 'code') this.insertAfter(b.id, createBlock('paragraph'));
       else this.splitBlock(b, t);
@@ -215,6 +281,7 @@ export class Editor {
   // 휴대폰 키보드는 keydown 대신 이 이벤트로 Enter, 지우기를 알려 줄 때가 많다
   onBeforeInput(e, b, t) {
     const enterLike = e.inputType === 'insertParagraph' || (e.inputType === 'insertLineBreak' && !this.shiftEnter);
+    const wasShift = this.shiftEnter;
     this.shiftEnter = false;
     if (enterLike && b.type !== 'code') {
       e.preventDefault();
@@ -225,27 +292,48 @@ export class Editor {
       }
       return;
     }
+    if (e.inputType === 'insertLineBreak' && wasShift && isRich(b)) {
+      e.preventDefault();
+      this.lineBreak(b, t);
+      return;
+    }
     if (e.inputType === 'deleteContentBackward' && selectionCollapsed() && caretOffset(t) === 0) {
       e.preventDefault();
       this.backspaceAtStart(b);
+      return;
     }
+    // 브라우저가 서식 단추(굵게 등)를 직접 처리하지 않게: 우리 서식 막대로만
+    if (/^format/.test(e.inputType)) e.preventDefault();
+  }
+
+  lineBreak(b, t) {
+    insertPlainAtCaret('\n');
+    ensureTrailingBr(t);
+    this.pull(b, t);
+    this.emit();
   }
 
   onPaste(e, b, t) {
     e.preventDefault();
-    const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+    const text = ((e.clipboardData && e.clipboardData.getData('text/plain')) || '').replace(/\r\n?/g, '\n');
     if (!text) return;
-    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    const lines = text.split('\n');
     if (b.type === 'code' || lines.length === 1) {
-      insertTextAtCaret(text.replace(/\r\n?/g, '\n'));
-      b.text = readText(t);
+      if (isRich(b)) {
+        insertPlainAtCaret(text);
+        ensureTrailingBr(t);
+      } else {
+        insertTextAtCaret(text);
+      }
+      this.pull(b, t);
       this.emit();
       return;
     }
     // 여러 줄은 줄마다 블록 하나로
-    const off = caretOffset(t) ?? readText(t).length;
-    const [before, after] = splitText(readText(t), off);
-    b.text = before + lines[0];
+    this.pull(b, t);
+    const off = caretOffset(t) ?? b.text.length;
+    const [before, after] = splitRuns(getRuns(b), off);
+    setRuns(b, [...before, { t: lines[0] }]);
     const i = this.index(b.id);
     const added = lines.slice(1).map((line) => {
       const sc = detectShortcut(line);
@@ -255,29 +343,39 @@ export class Editor {
     });
     const last = added[added.length - 1];
     const caret = last.text.length;
-    last.text += after;
+    if (isRich(last)) setRuns(last, [...getRuns(last), ...after]);
+    else last.text += after.map((r) => r.t).join('');
     this.page.blocks.splice(i + 1, 0, ...added);
     this.render({ id: last.id, offset: caret });
     this.emit();
   }
 
   // ---------- 블록 바꾸기 ----------
-  convert(b, type, text = b.text, checked) {
+  // rest: 새 블록에 남길 글 (서식 조각 목록)
+  convert(b, type, rest = getRuns(b), checked) {
     b.type = type;
-    b.text = type === 'divider' ? '' : text;
+    delete b.checked;
+    delete b.rows;
+    delete b.header;
+    if (type === 'divider' || type === 'table') setRuns(b, []);
+    else if (PLAIN_TYPES.has(type)) {
+      b.text = rest.map((r) => r.t).join('');
+      delete b.runs;
+    } else setRuns(b, rest);
     if (type === 'todo') b.checked = !!checked;
-    else delete b.checked;
+    if (type === 'table') {
+      b.rows = emptyRows();
+      b.header = true;
+    }
     this.closeMenu();
-    if (type === 'divider') {
+    if (type === 'divider' || type === 'table') {
+      // 아래에 빈 줄이 없으면 하나 만들어서 이어 쓰기 쉽게
       const i = this.index(b.id);
       const next = this.page.blocks[i + 1];
-      if (next && next.type === 'paragraph' && !next.text) {
-        this.render({ id: next.id, offset: 0 });
-      } else {
-        const nb = createBlock('paragraph');
-        this.page.blocks.splice(i + 1, 0, nb);
-        this.render({ id: nb.id, offset: 0 });
-      }
+      if (!(next && next.type === 'paragraph' && !next.text)) this.page.blocks.splice(i + 1, 0, createBlock('paragraph'));
+      const after = this.page.blocks[i + 1];
+      if (type === 'table') this.render({ id: b.id, cell: { r: 0, c: 0 }, offset: 0 });
+      else this.render({ id: after.id, offset: 0 });
     } else {
       this.render({ id: b.id, offset: b.text.length });
     }
@@ -285,10 +383,10 @@ export class Editor {
   }
 
   splitBlock(b, t) {
-    const off = caretOffset(t) ?? readText(t).length;
-    b.text = readText(t);
+    this.pull(b, t);
+    const off = caretOffset(t) ?? b.text.length;
     if (LIST_TYPES.has(b.type) && b.text === '') {
-      this.convert(b, 'paragraph', '');
+      this.convert(b, 'paragraph', []);
       return;
     }
     const i = this.index(b.id);
@@ -297,9 +395,10 @@ export class Editor {
       this.page.blocks.splice(i, 0, nb);
       this.render({ id: b.id, offset: 0 });
     } else {
-      const [a, rest] = splitText(b.text, off);
-      b.text = a;
-      const nb = createBlock(typeAfterEnter(b.type), rest);
+      const [a, rest] = splitRuns(getRuns(b), off);
+      setRuns(b, a);
+      const nb = createBlock(typeAfterEnter(b.type));
+      setRuns(nb, rest);
       this.page.blocks.splice(i + 1, 0, nb);
       this.render({ id: nb.id, offset: 0 });
     }
@@ -309,7 +408,7 @@ export class Editor {
   backspaceAtStart(b) {
     const i = this.index(b.id);
     if (b.type !== 'paragraph') {
-      this.convert(b, 'paragraph', b.text);
+      this.convert(b, 'paragraph', getRuns(b));
       return;
     }
     if (i === 0) {
@@ -324,8 +423,20 @@ export class Editor {
       this.emit();
       return;
     }
+    if (prev.type === 'table') {
+      // 표 아래 빈 줄은 지우고, 글이 있으면 표 마지막 칸으로만 옮겨 간다
+      if (!b.text) {
+        this.page.blocks.splice(i, 1);
+        this.render({ id: prev.id, offset: Infinity, cell: 'last' });
+        this.emit();
+      } else {
+        this.focusBlockId(prev.id, Infinity, 'last');
+      }
+      return;
+    }
     const at = prev.text.length;
-    prev.text += b.text;
+    if (isRich(prev)) setRuns(prev, [...getRuns(prev), ...getRuns(b)]);
+    else prev.text += b.text;
     this.page.blocks.splice(i, 1);
     this.render({ id: prev.id, offset: at });
     this.emit();
@@ -345,25 +456,183 @@ export class Editor {
     if (!this.page.blocks.length) this.page.blocks.push(createBlock('paragraph'));
     const j = Math.max(0, Math.min(this.page.blocks.length - 1, focusDir < 0 ? i - 1 : i));
     const target = this.page.blocks[j];
-    this.render({ id: target.id, offset: focusDir < 0 ? Infinity : 0 });
+    this.render({ id: target.id, offset: focusDir < 0 ? Infinity : 0, cell: focusDir < 0 ? 'last' : 'first' });
+    this.emit();
+  }
+
+  // ---------- 표 ----------
+  renderTable(b, row) {
+    const wrap = document.createElement('div');
+    wrap.className = 'table-wrap';
+    const table = document.createElement('table');
+    table.className = 'tbl' + (b.header ? ' has-header' : '');
+    const body = document.createElement('tbody');
+    b.rows.forEach((cells, r) => {
+      const tr = document.createElement('tr');
+      cells.forEach((value, c) => {
+        const td = document.createElement('td');
+        const cell = document.createElement('div');
+        cell.className = 'cell';
+        cell.dataset.r = r;
+        cell.dataset.c = c;
+        makeEditable(cell);
+        writeText(cell, value);
+        cell.addEventListener('focus', () => (this.cellFocus = { id: b.id, r, c }));
+        cell.addEventListener('input', () => {
+          b.rows[r][c] = readText(cell);
+          this.emit();
+        });
+        cell.addEventListener('keydown', (e) => this.onCellKey(e, b, r, c, cell));
+        cell.addEventListener('beforeinput', (e) => {
+          if (e.inputType === 'insertParagraph' || (e.inputType === 'insertLineBreak' && !this.shiftEnter)) {
+            e.preventDefault();
+            this.cellDown(b, r, c);
+          }
+          this.shiftEnter = false;
+        });
+        cell.addEventListener('paste', (e) => {
+          e.preventDefault();
+          const text = (e.clipboardData && e.clipboardData.getData('text/plain')) || '';
+          if (/[\t\n]/.test(text.replace(/\r?\n$/, ''))) {
+            b.rows = pasteGrid(b.rows, r, c, text); // 엑셀, 시트에서 복사한 표
+            this.render({ id: b.id, cell: { r, c }, offset: Infinity });
+            this.emit();
+          } else {
+            insertTextAtCaret(text.replace(/\r?\n$/, ''));
+            b.rows[r][c] = readText(cell);
+            this.emit();
+          }
+        });
+        td.appendChild(cell);
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    wrap.appendChild(table);
+    row.appendChild(wrap);
+
+    const tools = document.createElement('div');
+    tools.className = 'table-tools';
+    const tool = (label, title, fn) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = label;
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
+      btn.addEventListener('pointerdown', (e) => e.preventDefault());
+      btn.addEventListener('mousedown', (e) => e.preventDefault());
+      btn.addEventListener('click', fn);
+      tools.appendChild(btn);
+      return btn;
+    };
+    const at = () => (this.cellFocus && this.cellFocus.id === b.id ? this.cellFocus : { r: b.rows.length - 1, c: b.rows[0].length - 1 });
+    const redo = (rows, r, c) => {
+      b.rows = rows;
+      this.render({ id: b.id, cell: { r: Math.min(r, rows.length - 1), c: Math.min(c, rows[0].length - 1) }, offset: 0 });
+      this.emit();
+    };
+    tool('+ 줄', '아래에 줄 추가', () => { const p = at(); redo(addRow(b.rows, p.r + 1), p.r + 1, p.c); });
+    tool('+ 칸', '오른쪽에 칸 추가', () => { const p = at(); redo(addCol(b.rows, p.c + 1), p.r, p.c + 1); });
+    tool('− 줄', '지금 줄 지우기', () => { const p = at(); redo(removeRow(b.rows, p.r), p.r, p.c); });
+    tool('− 칸', '지금 칸 지우기', () => { const p = at(); redo(removeCol(b.rows, p.c), p.r, p.c); });
+    const hb = tool(b.header ? '첫 줄 굵게 끄기' : '첫 줄 굵게', '첫 줄을 제목 줄로', () => {
+      b.header = !b.header;
+      this.render({ id: b.id, cell: at(), offset: 0 });
+      this.emit();
+    });
+    hb.classList.add('wide');
+    const del = tool('표 지우기', '표 지우기', () => {
+      if (!isTableEmpty(b) && !confirm('이 표를 지울까요?')) return;
+      this.removeBlock(b.id, -1);
+    });
+    del.classList.add('wide', 'danger');
+    row.appendChild(tools);
+  }
+
+  onCellKey(e, b, r, c, cell) {
+    if (e.isComposing) return;
+    this.shiftEnter = e.key === 'Enter' && e.shiftKey;
+    const cols = b.rows[0].length;
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      let nr = r;
+      let nc = c + (e.shiftKey ? -1 : 1);
+      if (nc >= cols) { nc = 0; nr++; }
+      if (nc < 0) { nc = cols - 1; nr--; }
+      if (nr < 0) return;
+      if (nr >= b.rows.length) {
+        b.rows = addRow(b.rows);
+        this.render({ id: b.id, cell: { r: nr, c: nc }, offset: 0 });
+        this.emit();
+        return;
+      }
+      this.focusBlockId(b.id, Infinity, { r: nr, c: nc });
+      return;
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      this.cellDown(b, r, c);
+      return;
+    }
+    if (e.key === 'ArrowUp' && caretOffset(cell) === 0) {
+      e.preventDefault();
+      if (r > 0) this.focusBlockId(b.id, Infinity, { r: r - 1, c });
+      else {
+        const i = this.index(b.id);
+        if (i === 0) setCaret(this.titleEl, Infinity);
+        else this.focusBlock(i - 1, Infinity);
+      }
+      return;
+    }
+    if (e.key === 'ArrowDown' && caretOffset(cell) === readText(cell).length) {
+      e.preventDefault();
+      if (r < b.rows.length - 1) this.focusBlockId(b.id, 0, { r: r + 1, c });
+      else this.focusBlock(this.index(b.id) + 1, 0);
+    }
+  }
+
+  // Enter: 바로 아래 칸으로, 마지막 줄이면 줄을 하나 늘린다
+  cellDown(b, r, c) {
+    if (r + 1 < b.rows.length) {
+      this.focusBlockId(b.id, Infinity, { r: r + 1, c });
+      return;
+    }
+    b.rows = addRow(b.rows);
+    this.render({ id: b.id, cell: { r: r + 1, c }, offset: 0 });
     this.emit();
   }
 
   // ---------- 커서 ----------
   focusBlock(i, offset) {
     const b = this.page.blocks[i];
-    if (b) this.focusBlockId(b.id, offset);
+    if (b) this.focusBlockId(b.id, offset, offset === Infinity ? 'last' : 'first');
   }
 
-  focusBlockId(id, offset) {
-    const row = this.blocksEl.querySelector(`[data-id="${CSS.escape(id)}"]`);
+  focusBlockId(id, offset, cell, end) {
+    const row = this.rowEl(id);
     if (!row) return;
-    const t = row.querySelector('.text');
+    const b = this.block(id);
+    if (b && b.type === 'table') {
+      let rc = cell;
+      if (!rc || rc === 'first') rc = { r: 0, c: 0 };
+      if (rc === 'last') rc = { r: b.rows.length - 1, c: b.rows[0].length - 1 };
+      const el = row.querySelector(`.cell[data-r="${rc.r}"][data-c="${rc.c}"]`);
+      if (el) {
+        this.cellFocus = { id, r: rc.r, c: rc.c };
+        setCaret(el, offset === Infinity ? readText(el).length : offset || 0);
+      }
+      return;
+    }
+    const t = row.querySelector(':scope > .text');
     if (!t) {
       row.focus();
       return;
     }
-    setCaret(t, offset === Infinity ? readText(t).length : offset);
+    const len = readText(t).length;
+    const start = offset === Infinity ? len : Math.min(offset || 0, len);
+    if (end !== undefined && end !== start) setSelection(t, start, Math.min(end, len));
+    else setCaret(t, start);
   }
 
   focusEnd() {
@@ -376,6 +645,207 @@ export class Editor {
       this.render({ id: nb.id, offset: 0 });
       this.emit();
     }
+  }
+
+  // ---------- 글자 서식 막대 ----------
+  buildToolbar() {
+    const bar = document.createElement('div');
+    bar.className = 'fmt-bar';
+    bar.hidden = true;
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', '글자 서식');
+    const keep = (el) => {
+      // 단추를 눌러도 고른 글자가 풀리지 않게
+      el.addEventListener('pointerdown', (e) => e.preventDefault());
+      el.addEventListener('mousedown', (e) => e.preventDefault());
+    };
+    keep(bar);
+    const row1 = document.createElement('div');
+    row1.className = 'fmt-row';
+    const panel = document.createElement('div');
+    panel.className = 'fmt-panel';
+    panel.hidden = true;
+    bar.append(row1, panel);
+
+    const btn = (html, title, fn, cls = '') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fmt-btn ' + cls;
+      b.innerHTML = html; // 고정된 글자만 (사용자 글 아님)
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.addEventListener('click', fn);
+      row1.appendChild(b);
+      return b;
+    };
+    this.fmtButtons = {
+      b: btn('<b>B</b>', '굵게', () => this.toggleMark('b')),
+      i: btn('<i>I</i>', '기울임', () => this.toggleMark('i')),
+      u: btn('<u>U</u>', '밑줄', () => this.toggleMark('u')),
+      s: btn('<s>S</s>', '취소선', () => this.toggleMark('s')),
+    };
+    btn('가<small>가</small>', '글자 크기', () => this.openPanel('size'), 'wide');
+    btn('<span class="fmt-a">A</span>', '글자 색', () => this.openPanel('color'));
+    btn('<span class="fmt-hl">A</span>', '배경 색', () => this.openPanel('bg'));
+    btn('🔗', '링크', () => this.askLink());
+    btn('지우기', '서식 지우기', () => this.clearFormat(), 'wide');
+
+    this.bar = bar;
+    this.panel = panel;
+    document.body.appendChild(bar);
+    window.addEventListener('scroll', () => this.placeToolbar(), true);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', () => this.placeToolbar());
+  }
+
+  openPanel(kind) {
+    const p = this.panel;
+    if (!p.hidden && p.dataset.kind === kind) {
+      p.hidden = true;
+      this.placeToolbar();
+      return;
+    }
+    p.textContent = '';
+    p.dataset.kind = kind;
+    const choice = (label, onPick, swatch) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'fmt-choice';
+      if (swatch) {
+        const s = document.createElement('span');
+        s.className = 'swatch';
+        s.dataset[kind === 'bg' ? 'bg' : 'color'] = swatch;
+        s.textContent = 'A';
+        b.appendChild(s);
+      }
+      b.appendChild(document.createTextNode(label));
+      b.addEventListener('click', () => {
+        onPick();
+        p.hidden = true;
+        this.placeToolbar();
+      });
+      p.appendChild(b);
+    };
+    if (kind === 'size') {
+      choice('보통', () => this.setMark('size', null));
+      for (const [k, v] of Object.entries(SIZES)) choice(v.label, () => this.setMark('size', k));
+    } else {
+      choice('기본', () => this.setMark(kind, null));
+      for (const [k, v] of Object.entries(COLORS)) choice(v.label, () => this.setMark(kind, k), k);
+    }
+    p.hidden = false;
+    this.placeToolbar();
+  }
+
+  onSelectionChange() {
+    if (!this.page) return;
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount) return;
+    const node = sel.anchorNode;
+    const el = node && (node.nodeType === 1 ? node : node.parentElement);
+    const t = el && el.closest && el.closest('.blocks .block > .text');
+    if (!t || !this.blocksEl.contains(t)) return; // 다른 곳(서식 막대, 입력 창 등)은 무시
+    const row = t.parentElement;
+    const b = this.block(row.dataset.id);
+    if (!b || !isRich(b)) {
+      this.hideToolbar();
+      return;
+    }
+    const off = selectionOffsets(t);
+    if (!off || off.end <= off.start) {
+      this.hideToolbar();
+      return;
+    }
+    this.saved = { id: b.id, start: off.start, end: off.end };
+    this.bar.hidden = false;
+    this.refreshButtons();
+    this.placeToolbar();
+  }
+
+  refreshButtons() {
+    const s = this.saved;
+    const b = s && this.block(s.id);
+    if (!b) return;
+    const runs = getRuns(b);
+    for (const k of ['b', 'i', 'u', 's']) this.fmtButtons[k].classList.toggle('on', allHave(runs, s.start, s.end, k));
+  }
+
+  placeToolbar() {
+    if (!this.bar || this.bar.hidden || !this.saved) return;
+    const t = this.textEl(this.saved.id);
+    if (!t) return;
+    const sel = window.getSelection();
+    let rect = null;
+    if (sel && sel.rangeCount && t.contains(sel.anchorNode)) rect = sel.getRangeAt(0).getBoundingClientRect();
+    if (!rect || (!rect.width && !rect.height)) rect = t.getBoundingClientRect();
+    const narrow = window.innerWidth <= 760;
+    const h = this.bar.offsetHeight || 44;
+    const w = this.bar.offsetWidth || 320;
+    // 휴대폰은 글자 아래 (위쪽엔 휴대폰 자체 복사 메뉴가 뜨므로), PC는 글자 위
+    let top = narrow ? rect.bottom + 12 : rect.top - h - 8;
+    if (!narrow && top < 56) top = rect.bottom + 8;
+    const vv = window.visualViewport;
+    const viewH = vv ? vv.height + vv.offsetTop : window.innerHeight;
+    if (top + h > viewH - 4) top = Math.max(56, rect.top - h - 8);
+    let left = rect.left + rect.width / 2 - w / 2;
+    left = Math.max(6, Math.min(left, window.innerWidth - w - 6));
+    this.bar.style.top = top + 'px';
+    this.bar.style.left = left + 'px';
+  }
+
+  hideToolbar() {
+    if (this.bar) {
+      this.bar.hidden = true;
+      this.panel.hidden = true;
+    }
+  }
+
+  // 서식 바꾼 뒤 같은 글자를 다시 골라 둔다
+  restyle(fn) {
+    const s = this.saved;
+    const b = s && this.block(s.id);
+    const t = s && this.textEl(s.id);
+    if (!b || !t || !isRich(b) || s.end <= s.start) return;
+    this.pull(b, t);
+    setRuns(b, fn(getRuns(b), s.start, s.end));
+    renderRuns(t, getRuns(b));
+    setSelection(t, s.start, s.end);
+    this.refreshButtons();
+    this.emit();
+  }
+
+  toggleMark(key) {
+    const s = this.saved;
+    const b = s && this.block(s.id);
+    if (!b) return;
+    const on = allHave(getRuns(b), s.start, s.end, key);
+    this.restyle((runs, a, z) => applyMark(runs, a, z, key, on ? null : true));
+  }
+
+  setMark(key, value) {
+    this.restyle((runs, a, z) => applyMark(runs, a, z, key, value));
+  }
+
+  clearFormat() {
+    this.restyle((runs, a, z) => clearMarks(runs, a, z));
+  }
+
+  askLink() {
+    const s = this.saved;
+    const b = s && this.block(s.id);
+    if (!b) return;
+    const cur = marksAt(getRuns(b), s.start).href || '';
+    const input = prompt('링크 주소를 넣어 주세요. 비우면 링크를 없애요.', cur || 'https://');
+    if (input === null) return;
+    if (!input.trim() || input.trim() === 'https://') {
+      this.setMark('href', null);
+      return;
+    }
+    const href = safeHref(input);
+    if (!href) {
+      alert('http:// 또는 https://로 시작하는 주소만 넣을 수 있어요.');
+      return;
+    }
+    this.setMark('href', href);
   }
 
   // ---------- "/" 메뉴 ----------
@@ -392,7 +862,7 @@ export class Editor {
       this.menu.items = items;
       this.menu.index = Math.min(this.menu.index, Math.max(0, items.length - 1));
     }
-    const row = this.blocksEl.querySelector(`[data-id="${CSS.escape(b.id)}"]`);
+    const row = this.rowEl(b.id);
     if (row) {
       this.menu.el.style.top = row.offsetTop + row.offsetHeight + 4 + 'px';
       this.menu.el.style.left = row.offsetLeft + 24 + 'px';
@@ -415,6 +885,7 @@ export class Editor {
       btn.type = 'button';
       btn.className = 'slash-item' + (i === index ? ' active' : '');
       btn.textContent = it.label;
+      btn.addEventListener('pointerdown', (e) => e.preventDefault());
       btn.addEventListener('mousedown', (e) => e.preventDefault()); // 커서를 지키려고
       btn.addEventListener('click', () => {
         const b = this.page.blocks.find((x) => x.id === this.menu.blockId);
@@ -425,7 +896,7 @@ export class Editor {
   }
 
   applyMenu(b, type) {
-    this.convert(b, type, '');
+    this.convert(b, type, []);
   }
 
   closeMenu() {

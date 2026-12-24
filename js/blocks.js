@@ -1,4 +1,5 @@
 // 블록과 페이지를 다루는 순수 함수 모음 (화면, 저장소와 상관없음)
+import { sanitizeRuns } from './marks.js';
 
 export const BLOCK_TYPES = {
   paragraph: { label: '텍스트', words: ['text', 'p', '글', '본문'] },
@@ -11,6 +12,7 @@ export const BLOCK_TYPES = {
   quote: { label: '인용', words: ['quote', '인용'] },
   code: { label: '코드', words: ['code', '코드'] },
   divider: { label: '구분선', words: ['divider', 'hr', 'line', '구분선', '선'] },
+  table: { label: '표', words: ['table', '표', '테이블', '엑셀'] },
 };
 
 export const LIST_TYPES = new Set(['bullet', 'numbered', 'todo']);
@@ -22,10 +24,82 @@ export function newId() {
   return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
+export const TABLE_MAX_ROWS = 100;
+export const TABLE_MAX_COLS = 20;
+
+export function emptyRows(rows = 3, cols = 3) {
+  return Array.from({ length: rows }, () => Array.from({ length: cols }, () => ''));
+}
+
 export function createBlock(type = 'paragraph', text = '') {
   const b = { id: newId(), type: BLOCK_TYPES[type] ? type : 'paragraph', text: String(text) };
   if (b.type === 'todo') b.checked = false;
+  if (b.type === 'table') {
+    b.text = '';
+    b.rows = emptyRows();
+    b.header = true; // 첫 줄을 굵게(제목 줄)
+  }
   return b;
+}
+
+// ---------- 표 ----------
+// 표는 rows: [[칸, 칸, ...], ...] 모양. 모든 줄의 칸 수가 같게 유지한다.
+export function cleanRows(rows) {
+  let r = Array.isArray(rows) ? rows.filter(Array.isArray).slice(0, TABLE_MAX_ROWS) : [];
+  r = r.map((row) => row.slice(0, TABLE_MAX_COLS).map((c) => (typeof c === 'string' ? c : c == null ? '' : String(c))));
+  const cols = Math.max(1, ...r.map((row) => row.length));
+  if (!r.length) r = [['']];
+  return r.map((row) => row.concat(Array(cols - row.length).fill('')));
+}
+
+export function addRow(rows, at = rows.length) {
+  if (rows.length >= TABLE_MAX_ROWS) return rows;
+  const cols = rows[0] ? rows[0].length : 1;
+  const out = rows.map((r) => r.slice());
+  out.splice(Math.max(0, Math.min(at, out.length)), 0, Array(cols).fill(''));
+  return out;
+}
+
+export function addCol(rows, at) {
+  if ((rows[0] || []).length >= TABLE_MAX_COLS) return rows;
+  return rows.map((r) => {
+    const n = r.slice();
+    n.splice(at === undefined ? n.length : Math.max(0, Math.min(at, n.length)), 0, '');
+    return n;
+  });
+}
+
+export function removeRow(rows, at) {
+  if (rows.length <= 1) return rows;
+  const out = rows.map((r) => r.slice());
+  out.splice(Math.max(0, Math.min(at, out.length - 1)), 1);
+  return out;
+}
+
+export function removeCol(rows, at) {
+  if ((rows[0] || []).length <= 1) return rows;
+  return rows.map((r) => {
+    const n = r.slice();
+    n.splice(Math.max(0, Math.min(at, n.length - 1)), 1);
+    return n;
+  });
+}
+
+// 엑셀, 구글 시트에서 복사한 글(칸은 탭, 줄은 줄바꿈)을 (r, c) 칸부터 채운다. 모자라면 표를 늘린다.
+export function pasteGrid(rows, r, c, text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n').map((l) => l.split('\t'));
+  let out = rows.map((row) => row.slice());
+  while (out.length < Math.min(TABLE_MAX_ROWS, r + lines.length)) out = addRow(out);
+  const needCols = Math.min(TABLE_MAX_COLS, c + Math.max(...lines.map((l) => l.length)));
+  while (out[0].length < needCols) out = addCol(out);
+  lines.forEach((cells, i) => cells.forEach((cell, j) => {
+    if (out[r + i] && out[r + i][c + j] !== undefined) out[r + i][c + j] = cell;
+  }));
+  return out;
+}
+
+export function isTableEmpty(b) {
+  return !b.rows || b.rows.every((row) => row.every((c) => !c.trim()));
 }
 
 export function createPage({ title = '', parentId = null, order = Date.now(), now = Date.now() } = {}) {
@@ -106,7 +180,9 @@ export function numberFor(blocks, index) {
 }
 
 export function pageText(page) {
-  return (page.blocks || []).map((b) => b.text || '').join('\n');
+  return (page.blocks || [])
+    .map((b) => (b.type === 'table' && b.rows ? b.rows.map((r) => r.join(' ')).join('\n') : b.text || ''))
+    .join('\n');
 }
 
 // 제목과 본문에서 찾기. 결과마다 앞뒤 글 조금(snippet)을 붙인다.
@@ -182,6 +258,13 @@ export function sanitizePage(raw) {
       const type = BLOCK_TYPES[b.type] ? b.type : 'paragraph';
       const out = { id: typeof b.id === 'string' && b.id ? b.id : newId(), type, text: typeof b.text === 'string' ? b.text : '' };
       if (type === 'todo') out.checked = !!b.checked;
+      const runs = type === 'table' || type === 'code' || type === 'divider' ? null : sanitizeRuns(b.runs, out.text);
+      if (runs) out.runs = runs;
+      if (type === 'table') {
+        out.text = '';
+        out.rows = cleanRows(b.rows);
+        out.header = b.header !== false;
+      }
       return out;
     });
   if (!clean.length) clean.push(createBlock('paragraph'));

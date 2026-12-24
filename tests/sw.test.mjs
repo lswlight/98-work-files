@@ -28,7 +28,7 @@ function setup({ online = true } = {}) {
       skipWaiting: async () => {},
       clients: { claim: async () => {} },
     },
-    caches: { open: async () => cache, keys: async () => ['web-office-v1', 'web-office-v2', 'other'], delete: async (k) => net.calls.push('delete:' + k) },
+    caches: { open: async () => cache, keys: async () => ['web-office-v2', 'web-office-v3', 'other'], delete: async (k) => net.calls.push('delete:' + k) },
     Request: class { constructor(u) { this.url = new URL(u, SCOPE).href; } },
     fetch: async (req) => {
       net.calls.push(req.url);
@@ -60,7 +60,7 @@ test('설치하면 앱 화면 파일을 보관한다', async () => {
 test('옛 보관본만 지우고 다른 건 둔다', async () => {
   const { listeners, net } = setup();
   await run(listeners.activate, {});
-  assert.deepEqual(net.calls, ['delete:web-office-v1']);
+  assert.deepEqual(net.calls, ['delete:web-office-v2']);
 });
 
 test('인터넷이 되면 새 파일을 받는다', async () => {

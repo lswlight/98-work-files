@@ -105,3 +105,71 @@ main { flex: 1; min-width: 0; height: 100vh; height: 100dvh; overflow-y: auto; }
 }
 
 [hidden] { display: none !important; }
+
+/* 글자 서식 */
+:root {
+  --c-gray: #787774; --c-brown: #9f6b53; --c-orange: #d9730d; --c-yellow: #cb912f; --c-green: #448361;
+  --c-blue: #337ea9; --c-purple: #9065b0; --c-pink: #c14c8a; --c-red: #d44c47;
+  --h-gray: #f1f1ef; --h-brown: #f4eeee; --h-orange: #fbecdd; --h-yellow: #fbf3db; --h-green: #edf3ec;
+  --h-blue: #e7f3f8; --h-purple: #f6f3f9; --h-pink: #faf1f5; --h-red: #fdebec;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c-gray: #9b9b9b; --c-brown: #ba856f; --c-orange: #c77d48; --c-yellow: #ca9849; --c-green: #529e72;
+    --c-blue: #5e87c9; --c-purple: #9d68d3; --c-pink: #d15796; --c-red: #df5452;
+    --h-gray: #2f2f2f; --h-brown: #4a3228; --h-orange: #5c3b23; --h-yellow: #564328; --h-green: #243d30;
+    --h-blue: #143a4e; --h-purple: #3c2d49; --h-pink: #4e2c3c; --h-red: #522e2a;
+  }
+}
+.mk[data-b] { font-weight: 700; }
+.mk[data-i] { font-style: italic; }
+.mk[data-u] { text-decoration-line: underline; }
+.mk[data-s] { text-decoration-line: line-through; }
+.mk[data-u][data-s] { text-decoration-line: underline line-through; }
+.mk[data-href] { color: var(--accent); text-decoration-line: underline; cursor: pointer; }
+.mk[data-size="s"] { font-size: .85em; }
+.mk[data-size="l"] { font-size: 1.25em; }
+.mk[data-size="xl"] { font-size: 1.6em; }
+[data-color="gray"] { color: var(--c-gray); } [data-color="brown"] { color: var(--c-brown); }
+[data-color="orange"] { color: var(--c-orange); } [data-color="yellow"] { color: var(--c-yellow); }
+[data-color="green"] { color: var(--c-green); } [data-color="blue"] { color: var(--c-blue); }
+[data-color="purple"] { color: var(--c-purple); } [data-color="pink"] { color: var(--c-pink); }
+[data-color="red"] { color: var(--c-red); }
+[data-bg="gray"] { background: var(--h-gray); } [data-bg="brown"] { background: var(--h-brown); }
+[data-bg="orange"] { background: var(--h-orange); } [data-bg="yellow"] { background: var(--h-yellow); }
+[data-bg="green"] { background: var(--h-green); } [data-bg="blue"] { background: var(--h-blue); }
+[data-bg="purple"] { background: var(--h-purple); } [data-bg="pink"] { background: var(--h-pink); }
+[data-bg="red"] { background: var(--h-red); }
+.mk[data-bg] { border-radius: 3px; padding: 0 1px; }
+
+/* 서식 막대 */
+.fmt-bar {
+  position: fixed; z-index: 25; background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.18); padding: 4px; max-width: calc(100vw - 12px);
+}
+.fmt-row { display: flex; gap: 2px; flex-wrap: wrap; }
+.fmt-btn { min-width: 36px; height: 36px; padding: 0 8px; border-radius: 7px; font-size: 15px; }
+.fmt-btn.wide { font-size: 13px; }
+.fmt-btn:hover, .fmt-btn.on { background: var(--hover); }
+.fmt-btn.on { color: var(--accent); }
+.fmt-a { color: var(--c-red); font-weight: 700; }
+.fmt-hl { background: var(--h-yellow); padding: 0 4px; border-radius: 3px; font-weight: 700; }
+.fmt-panel { display: flex; flex-wrap: wrap; gap: 2px; border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; max-width: 340px; }
+.fmt-choice { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 7px; font-size: 13px; min-height: 34px; }
+.fmt-choice:hover { background: var(--hover); }
+.swatch { display: inline-block; width: 22px; text-align: center; font-weight: 700; border-radius: 4px; }
+
+/* 표 */
+.type-table { flex-direction: column; align-items: stretch; gap: 4px; padding: 6px 0; }
+.table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.tbl { border-collapse: collapse; min-width: 100%; }
+.tbl td { border: 1px solid var(--line); vertical-align: top; min-width: 90px; padding: 0; }
+.tbl .cell { padding: 6px 8px; min-height: 1.6em; outline: none; white-space: pre-wrap; word-break: break-word; }
+.tbl .cell:focus { box-shadow: inset 0 0 0 2px var(--accent); }
+.tbl.has-header tr:first-child td { background: var(--code); font-weight: 700; }
+.table-tools { display: flex; flex-wrap: wrap; gap: 4px; opacity: .35; transition: opacity .15s; }
+.type-table:focus-within .table-tools, .type-table:hover .table-tools { opacity: 1; }
+@media (hover: none) { .table-tools { opacity: .8; } }
+.table-tools button { font-size: 13px; padding: 6px 10px; min-height: 34px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); }
+.table-tools button:hover { background: var(--hover); color: var(--text); }
+.table-tools button.danger { color: var(--err); }
