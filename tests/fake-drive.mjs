@@ -9,12 +9,26 @@ export function makeFakeDrive({ token = 'tok' } = {}) {
   const json = (status, body) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
 
   function matches(f, q) {
-    // 앱이 쓰는 두 가지 검색만 해석
-    let m = q.match(/^name = '(.*)' and mimeType = '(.*)' and trashed = false$/);
-    if (m) return f.name === m[1].replace(/\\'/g, "'") && f.mimeType === m[2] && !f.trashed;
-    m = q.match(/^'(.*)' in parents and trashed = false$/);
-    if (m) return (f.parents || []).includes(m[1]) && !f.trashed;
-    throw new Error('모르는 검색: ' + q);
+    // 앱이 쓰는 검색 조건만 해석: name = '..', mimeType = '..', '..' in parents, trashed = false
+    return q.split(' and ').every((c) => {
+      let m = c.match(/^name = '(.*)'$/);
+      if (m) return f.name === m[1].replace(/\\'/g, "'");
+      m = c.match(/^mimeType = '(.*)'$/);
+      if (m) return f.mimeType === m[1];
+      m = c.match(/^'(.*)' in parents$/);
+      if (m) return (f.parents || []).includes(m[1]);
+      if (c === 'trashed = false') return !f.trashed;
+      throw new Error('모르는 검색: ' + c);
+    });
+  }
+
+  function parseMultipart(opts) {
+    const boundary = opts.headers['Content-Type'].match(/boundary=(.+)$/)[1];
+    const parts = opts.body.split('--' + boundary).slice(1, -1).map((p) => {
+      const [head, ...rest] = p.replace(/^\r\n/, '').split('\r\n\r\n');
+      return { type: head.replace(/^Content-Type: /, ''), body: rest.join('\r\n\r\n').replace(/\r\n$/, '') };
+    });
+    return { meta: JSON.parse(parts[0].body), content: parts[1].body, contentType: parts[1].type };
   }
 
   async function fetchImpl(url, opts = {}) {
@@ -39,11 +53,8 @@ export function makeFakeDrive({ token = 'tok' } = {}) {
       return json(200, pub(f));
     }
     if (u.pathname === '/upload/drive/v3/files' && method === 'POST') {
-      const ct = opts.headers['Content-Type'];
-      const boundary = ct.match(/boundary=(.+)$/)[1];
-      const parts = opts.body.split('--' + boundary).slice(1, -1).map((p) => p.split('\r\n\r\n').slice(1).join('\r\n\r\n').replace(/\r\n$/, ''));
-      const meta = JSON.parse(parts[0]);
-      const f = { id: 'f' + ++seq, name: meta.name, mimeType: meta.mimeType, parents: meta.parents, appProperties: meta.appProperties, trashed: false, modifiedTime: tick(), content: parts[1] };
+      const { meta, content, contentType } = parseMultipart(opts);
+      const f = { id: 'f' + ++seq, name: meta.name, mimeType: meta.mimeType, parents: meta.parents, appProperties: meta.appProperties, trashed: false, modifiedTime: tick(), content, contentType };
       files.set(f.id, f);
       return json(200, pub(f));
     }
@@ -51,7 +62,12 @@ export function makeFakeDrive({ token = 'tok' } = {}) {
     if (m && method === 'PATCH') {
       const f = files.get(decodeURIComponent(m[1]));
       if (!f || f.trashed) return json(404, { error: { message: 'File not found' } });
-      f.content = opts.body;
+      if (u.searchParams.get('uploadType') === 'multipart') {
+        const { meta, content, contentType } = parseMultipart(opts);
+        Object.assign(f, meta, { content, contentType });
+      } else {
+        f.content = opts.body;
+      }
       f.modifiedTime = tick();
       return json(200, pub(f));
     }

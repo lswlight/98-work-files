@@ -4,7 +4,7 @@ import { createPage, createBlock, buildTree, searchPages, descendantIds, newId }
 import { IdbStore } from './store.js';
 import { DriveClient } from './drive.js';
 import { GoogleAuth } from './auth.js';
-import { SyncEngine, isDirty } from './sync.js';
+import { SyncEngine, isDirty, DOC_QUIET_MS } from './sync.js';
 import { Editor } from './editor.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -94,12 +94,16 @@ function livePages() {
 }
 
 // ---------- 편집과 저장 ----------
+let docTimer = null;
 function onEdit(page, { titleChanged }) {
   page.updatedAt = Date.now();
   delete page.localOnly;
   scheduleSave(page);
   if (titleChanged) renderSidebarSoon();
   scheduleSync();
+  // 손을 뗀 지 16초 뒤 한 번 더: 구글 문서 읽기용 사본을 새로 고칠 차례
+  clearTimeout(docTimer);
+  docTimer = setTimeout(() => scheduleSync(0), DOC_QUIET_MS + 1000);
   updateStatus();
 }
 
@@ -335,6 +339,10 @@ async function syncNow() {
     }
     renderSidebar();
     state.lastSyncOk = Date.now();
+    if (report.docError && !state.docErrorShown) {
+      state.docErrorShown = true;
+      toast('글은 드라이브에 저장됐지만, 구글 문서 읽기용 사본은 만들지 못했어요. 다음 저장 때 다시 해 볼게요.');
+    }
     if (report.conflicts) {
       toast(`두 기기에서 같은 페이지를 고쳐서, 이 기기 내용을 "충돌 사본" 페이지로 남겼어요 (${report.conflicts}개).`);
     }

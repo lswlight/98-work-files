@@ -4,6 +4,7 @@
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
+export const DOC_MIME = 'application/vnd.google-apps.document';
 const FILE_FIELDS = 'id,name,modifiedTime,appProperties,trashed';
 
 export class DriveError extends Error {
@@ -41,23 +42,26 @@ export class DriveClient {
     return opts.raw ? res.text() : res.json();
   }
 
-  async findFolder(name) {
-    const query = `name = ${q(name)} and mimeType = ${q(FOLDER_MIME)} and trashed = false`;
+  async findFolder(name, parentId = null) {
+    let query = `name = ${q(name)} and mimeType = ${q(FOLDER_MIME)} and trashed = false`;
+    if (parentId) query += ` and ${q(parentId)} in parents`;
     const url = `${API}/files?q=${encodeURIComponent(query)}&fields=${encodeURIComponent('files(' + FILE_FIELDS + ')')}&spaces=drive&pageSize=10`;
     const j = await this.call(url);
     return j.files && j.files.length ? j.files[0] : null;
   }
 
-  createFolder(name) {
+  createFolder(name, parentId = null) {
+    const meta = { name, mimeType: FOLDER_MIME };
+    if (parentId) meta.parents = [parentId];
     return this.call(`${API}/files?fields=${encodeURIComponent(FILE_FIELDS)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=UTF-8' },
-      body: JSON.stringify({ name, mimeType: FOLDER_MIME }),
+      body: JSON.stringify(meta),
     });
   }
 
-  async ensureFolder(name) {
-    return (await this.findFolder(name)) || (await this.createFolder(name));
+  async ensureFolder(name, parentId = null) {
+    return (await this.findFolder(name, parentId)) || (await this.createFolder(name, parentId));
   }
 
   async listFolder(folderId) {
@@ -111,6 +115,26 @@ export class DriveClient {
       headers: { 'Content-Type': 'application/json; charset=UTF-8' },
       body: JSON.stringify(data),
     });
+  }
+
+  // HTML을 올리면 드라이브가 구글 문서로 바꿔 준다 (읽기용 사본)
+  createDoc({ folderId, name, html, appProperties }) {
+    return this._multipart('POST', `${UPLOAD}/files?uploadType=multipart&fields=${encodeURIComponent(FILE_FIELDS)}`,
+      { name, parents: [folderId], mimeType: DOC_MIME, appProperties }, html);
+  }
+
+  updateDoc(fileId, { name, html, appProperties }) {
+    return this._multipart('PATCH', `${UPLOAD}/files/${encodeURIComponent(fileId)}?uploadType=multipart&fields=${encodeURIComponent(FILE_FIELDS)}`,
+      { name, appProperties }, html);
+  }
+
+  _multipart(method, url, meta, html) {
+    const boundary = 'wo' + Math.random().toString(36).slice(2);
+    const body =
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n` +
+      `--${boundary}\r\nContent-Type: text/html; charset=UTF-8\r\n\r\n${html}\r\n` +
+      `--${boundary}--`;
+    return this.call(url, { method, headers: { 'Content-Type': `multipart/related; boundary=${boundary}` }, body });
   }
 
   // 완전 삭제가 아니라 드라이브 휴지통으로 보낸다 (30일 동안 되살릴 수 있음)

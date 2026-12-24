@@ -5,9 +5,13 @@
 //  - 양쪽 다 바뀌었으면 하나도 지우지 않고 기기 쪽을 "충돌 사본" 페이지로 남긴다.
 
 import { sanitizePage, pageForUpload, newId } from './blocks.js';
+import { pageToHtml, docName } from './doc-html.js';
 
 export const FOLDER_NAME = '웹오피스';
 const FILE_PREFIX = 'page-';
+export const DOCS_FOLDER_NAME = '읽기용 문서';
+// 고치는 중에는 구글 문서를 계속 새로 만들지 않고, 15초 동안 손을 안 대면 그때 고친다
+export const DOC_QUIET_MS = 15000;
 
 export function isDirty(page) {
   if (page.localOnly && !page.deleted) return false; // 손대지 않은 안내 페이지는 올리지 않는다
@@ -48,6 +52,7 @@ export class SyncEngine {
 
   async forgetDrive() {
     await this.store.setMeta('folderId', null);
+    await this.store.setMeta('docsFolderId', null);
     for (const p of await this.store.getAllPages()) {
       if (p.drive) {
         delete p.drive;
@@ -186,7 +191,80 @@ export class SyncEngine {
       report.uploaded++;
     }
 
+    // 4) 구글 문서 읽기용 사본 맞추기 (실패해도 글 저장에는 영향 없음)
+    try {
+      Object.assign(report, await this._syncDocs(folderId));
+    } catch (e) {
+      if (e && e.status === 401) throw e;
+      report.docError = (e && e.message) || String(e);
+    }
+
     await this.store.setMeta('lastSync', this.now());
     return report;
+  }
+
+  async docsFolderId(folderId) {
+    let id = await this.store.getMeta('docsFolderId');
+    if (id) {
+      const f = await this.drive.getFile(id);
+      if (f && !f.trashed) return id;
+    }
+    const f = await this.drive.ensureFolder(DOCS_FOLDER_NAME, folderId);
+    await this.store.setMeta('docsFolderId', f.id);
+    return f.id;
+  }
+
+  // 페이지마다 구글 문서 1개. 문서의 appProperties에 페이지 id와 버전(updatedAt)을 적어 두고,
+  // 버전이 다르면 내용을 새로 고친다. 어느 기기에서 해도 같은 문서를 고친다.
+  async _syncDocs(folderId) {
+    const out = { docsWritten: 0, docsTrashed: 0, docsWaiting: 0 };
+    const docsFolder = await this.docsFolderId(folderId);
+    const docs = (await this.drive.listFolder(docsFolder)).filter(
+      (f) => f.appProperties && f.appProperties.kind === 'doc' && f.appProperties.pageId
+    );
+    const byPage = new Map();
+    for (const d of docs) {
+      const pid = d.appProperties.pageId;
+      if (!byPage.has(pid)) byPage.set(pid, d);
+      else {
+        await this.drive.trashFile(d.id); // 같은 페이지 사본이 둘이면 하나만 남긴다
+        out.docsTrashed++;
+      }
+    }
+    const pages = (await this.store.getAllPages()).filter((p) => !p.deleted);
+    const livePageIds = new Set(pages.map((p) => p.id));
+    for (const p of pages) {
+      if (p.localOnly || isDirty(p)) continue; // 드라이브에 올라간 내용만 문서로
+      const v = String(p.updatedAt);
+      const doc = byPage.get(p.id);
+      if (doc && doc.appProperties.v === v) continue;
+      if (this.now() - p.updatedAt < DOC_QUIET_MS) {
+        out.docsWaiting++;
+        continue;
+      }
+      const payload = { name: docName(p), html: pageToHtml(p), appProperties: { kind: 'doc', pageId: p.id, v } };
+      let done = false;
+      if (doc) {
+        try {
+          await this.drive.updateDoc(doc.id, payload);
+          done = true;
+        } catch (e) {
+          if (!e || e.status !== 404) throw e;
+        }
+      }
+      if (!done) await this.drive.createDoc(Object.assign({ folderId: docsFolder }, payload));
+      out.docsWritten++;
+    }
+    for (const [pid, doc] of byPage) {
+      if (!livePageIds.has(pid)) {
+        try {
+          await this.drive.trashFile(doc.id); // 지운 페이지의 사본은 휴지통으로
+          out.docsTrashed++;
+        } catch (e) {
+          if (!e || e.status !== 404) throw e;
+        }
+      }
+    }
+    return out;
   }
 }
